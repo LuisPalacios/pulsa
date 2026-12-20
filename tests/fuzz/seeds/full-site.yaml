@@ -1,0 +1,21 @@
+version: 1
+defaults:
+  delay: 1s
+  family: ipv6
+  payload: "00ff"
+  on_network_change: knock
+sites:
+  - name: b
+    host: "2001:db8::1"
+    family: ipv6
+    source_address: "2001:db8::2"
+    open: [7000/udp, 7001/tcp]
+    close: [7002/udp]
+    delay: 250ms
+    payload: "68656c6c6f"
+    open_for: 2h
+    on_network_change: probe
+    probe: {type: tcp, port: 22, timeout: 900ms}
+  - name: c
+    host: example.org
+    open: [7003/tcp]

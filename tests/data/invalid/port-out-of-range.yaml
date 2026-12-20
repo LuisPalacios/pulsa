@@ -1,0 +1,10 @@
+# A probe port above 65535.
+version: 1
+sites:
+  - name: lab
+    host: 192.0.2.10
+    open:
+      - 7000/tcp
+    probe:
+      type: tcp
+      port: 65536

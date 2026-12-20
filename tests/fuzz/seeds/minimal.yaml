@@ -1,0 +1,5 @@
+version: 1
+sites:
+  - name: a
+    host: 192.0.2.10
+    open: [7000/udp]

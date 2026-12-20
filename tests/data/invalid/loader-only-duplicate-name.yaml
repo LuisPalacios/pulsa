@@ -1,0 +1,11 @@
+# Names are unique in their list. A schema cannot say so; the loader can.
+version: 1
+sites:
+  - name: lab
+    host: 192.0.2.10
+    open:
+      - 7000/tcp
+  - name: lab
+    host: 192.0.2.11
+    open:
+      - 7001/tcp

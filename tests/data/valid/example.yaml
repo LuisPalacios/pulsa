@@ -1,0 +1,45 @@
+# The example of design section 4.3. Synthetic: a documentation address and invented ports.
+version: 1
+
+sources:
+  - name: personal
+    type: github
+    host: github.com
+    account: example-user
+    repo: example-user/knock-config
+    path: sites.yaml
+    ref: main
+
+defaults:
+  delay: 200ms
+  family: auto
+
+sites:
+  - name: home-ssh
+    host: gateway.example.org
+    open:
+      - 7000/udp
+      - 8000/tcp
+      - 9000/udp
+      - 7500/udp
+    close:
+      - 9100/udp
+      - 9200/udp
+    delay: 300ms
+    open_for: 8h
+    probe:
+      type: tcp
+      port: 2222
+      timeout: 2s
+
+  - name: lab
+    host: 192.0.2.10
+    family: ipv4
+    open:
+      - 7000/tcp
+      - 8000/tcp
+      - 9000/tcp
+    delay: 100ms
+    probe:
+      type: tcp
+      port: 22

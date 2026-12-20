@@ -1,0 +1,7 @@
+# Port 0 is not a port.
+version: 1
+sites:
+  - name: lab
+    host: 192.0.2.10
+    open:
+      - 0/udp

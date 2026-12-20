@@ -1,0 +1,9 @@
+# defaults holds four keys.
+version: 1
+defaults:
+  open_for: 8h
+sites:
+  - name: lab
+    host: 192.0.2.10
+    open:
+      - 7000/tcp

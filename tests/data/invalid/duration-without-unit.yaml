@@ -1,0 +1,8 @@
+# A duration carries its unit.
+version: 1
+sites:
+  - name: lab
+    host: 192.0.2.10
+    delay: 300
+    open:
+      - 7000/tcp

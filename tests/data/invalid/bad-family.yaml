@@ -1,0 +1,8 @@
+# family is auto, ipv4 or ipv6.
+version: 1
+sites:
+  - name: lab
+    host: 192.0.2.10
+    family: inet
+    open:
+      - 7000/tcp

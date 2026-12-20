@@ -1,0 +1,8 @@
+# The protocol is always written.
+version: 1
+sites:
+  - name: lab
+    host: 192.0.2.10
+    open:
+      - 7000/udp
+      - 7001

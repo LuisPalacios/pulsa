@@ -1,0 +1,7 @@
+# An IPv6 host is written without brackets.
+version: 1
+sites:
+  - name: lab
+    host: "[2001:db8::10]"
+    open:
+      - 7000/tcp

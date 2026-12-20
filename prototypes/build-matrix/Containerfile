@@ -1,0 +1,19 @@
+# The Debian row of the build matrix, and the only place where yaml-cpp is built and run.
+# Build and run from the repository root:
+#   docker build -t pulsa-build-matrix prototypes/build-matrix
+#   docker run --rm pulsa-build-matrix
+FROM debian:stable
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends g++ cmake ninja-build git ca-certificates tzdata file binutils \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN useradd --create-home checker
+USER checker
+WORKDIR /home/checker
+COPY --chown=checker:checker . build-matrix/
+
+# The time zone database needs a zone; UTC keeps the run independent of the host.
+ENV TZ=UTC
+
+CMD ["bash", "build-matrix/container-run.sh"]

@@ -1,0 +1,7 @@
+# A file source has a name, a type and a path, nothing else.
+version: 1
+sources:
+  - name: shared
+    type: file
+    path: shared-sites.yaml
+    repo: example-user/knock-config

@@ -1,0 +1,4 @@
+version: 1
+sites:
+  - {name: a, host: example.org, open: [7000/tcp], on_network_change: knock, x-note: "kept aside"}
+  - {name: d, host: 192.0.2.11, family: ipv4, open: [7000/tcp], open_for: 90m}

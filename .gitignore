@@ -1,0 +1,63 @@
+# Private data: hosts, knock sequences, tokens
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials/
+private/
+# A real site configuration is a secret; only examples are tracked
+*.pulsa.yaml
+*.pulsa.yml
+
+# Build output
+build/
+out/
+dist/
+cmake-build-*/
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+compile_commands.json
+Testing/
+
+# Compiled
+*.obj
+*.o
+*.a
+*.lib
+*.dll
+*.dylib
+*.so
+*.exe
+*.pdb
+*.ilk
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.suo
+*.user
+
+# OS and editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*~
+__pycache__/
+
+# Scratch
+tmp/
+*.tmp
+
+# Agent tooling: local state, never the rendered harness
+/CONTINUITY*.md
+.continuity/
+CLAUDE.local.md
+.claude/*.local.*
+.codex/session*
+tmpclaude-*-cwd
+.gemini/
+.cursor/

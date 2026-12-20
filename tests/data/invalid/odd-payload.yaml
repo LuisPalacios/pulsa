@@ -1,0 +1,8 @@
+# Two hexadecimal digits per byte.
+version: 1
+sites:
+  - name: lab
+    host: 192.0.2.10
+    payload: "abc"
+    open:
+      - 7000/udp

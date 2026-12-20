@@ -1,0 +1,8 @@
+# The delay is at most 60s. A schema sees only the shape of a duration.
+version: 1
+sites:
+  - name: lab
+    host: 192.0.2.10
+    delay: 2m
+    open:
+      - 7000/tcp

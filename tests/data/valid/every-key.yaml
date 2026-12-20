@@ -1,0 +1,46 @@
+# Every key of a local file, with documentation addresses and invented ports.
+version: 1
+x-note: keys that start with x- are tolerated anywhere
+
+sources:
+  - name: personal
+    type: github
+    account: example-user
+    repo: example-user/knock-config
+    path: sites.yaml
+  - name: shared
+    type: file
+    path: shared-sites.yaml
+
+defaults:
+  delay: 150ms
+  family: auto
+  payload: "00"
+  on_network_change: knock
+
+sites:
+  - name: gateway_v6
+    host: 2001:db8::10
+    mode: knock
+    open:
+      - 7101/udp
+      - 7102/tcp
+    close:
+      - 7109/udp
+    delay: 1s
+    family: ipv6
+    source_address: 2001:db8::2
+    payload: "c0ffee"
+    open_for: 30m
+    on_network_change: probe
+    probe:
+      type: tcp
+      port: "2222"
+      timeout: 500ms
+      x-why: a quoted port is a port too
+  - name: lab.v4
+    host: 192.0.2.10
+    source_address: 192.0.2.2
+    payload:
+    open:
+      - 65535/udp

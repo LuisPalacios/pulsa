@@ -1,0 +1,6 @@
+version: 1
+sites:
+  - name: a
+    host: example.org
+    mode: letmein
+    open: [7000/udp]

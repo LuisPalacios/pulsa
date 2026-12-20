@@ -1,0 +1,6 @@
+# The version is required.
+sites:
+  - name: lab
+    host: 192.0.2.10
+    open:
+      - 7000/tcp

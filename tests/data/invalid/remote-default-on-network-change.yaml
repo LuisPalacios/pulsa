@@ -1,0 +1,9 @@
+# Nor through its defaults.
+version: 1
+defaults:
+  on_network_change: knock
+sites:
+  - name: lab
+    host: 192.0.2.10
+    open:
+      - 7000/tcp

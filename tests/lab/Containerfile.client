@@ -1,0 +1,21 @@
+# The client of the lab, and the Linux lane of the gate: Pulsa built from this tree with its unit tests,
+# which run here as a normal user, then the CLI alone for the lab.
+# tests/lab/lab.sh builds it with a context of CMakeLists.txt, cmake/, src/ and tests/.
+FROM debian:stable
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends g++ cmake ninja-build git ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN useradd --create-home knocker
+USER knocker
+WORKDIR /home/knocker
+COPY --chown=knocker:knocker . src/
+RUN cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+ && cmake --build build \
+ && ctest --test-dir build --output-on-failure
+
+USER root
+RUN install -m 0755 /home/knocker/build/src/cli/pulsa /usr/local/bin/pulsa \
+ && rm -rf /home/knocker/build /home/knocker/src
+USER knocker

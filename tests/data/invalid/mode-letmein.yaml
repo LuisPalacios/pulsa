@@ -1,0 +1,8 @@
+# letmein comes in a later version.
+version: 1
+sites:
+  - name: lab
+    host: 192.0.2.10
+    mode: letmein
+    open:
+      - 7000/tcp

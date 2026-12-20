@@ -1,0 +1,10 @@
+# No anchors or aliases. A YAML library resolves them before a schema sees the data.
+version: 1
+sites:
+  - name: lab
+    host: 192.0.2.10
+    open: &knock
+      - 7000/tcp
+  - name: lab2
+    host: 192.0.2.11
+    open: *knock

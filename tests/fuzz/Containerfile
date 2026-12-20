@@ -1,0 +1,33 @@
+# Pulsa under the sanitizers: the unit tests built by GCC with AddressSanitizer and
+# UndefinedBehaviorSanitizer, and the fuzz target built by Clang with libFuzzer and the same two.
+# ThreadSanitizer runs on the gate's mac lane instead: on kernels that randomize 32 bits of the
+# address space it cannot map its shadow, and a container may not turn that randomization off.
+# libsystemd is there so the sanitized build also compiles the Linux tray.
+# tests/fuzz/fuzz.sh builds it with a context of CMakeLists.txt, cmake/, src/ and tests/, then runs it.
+FROM debian:stable
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends g++ clang libclang-rt-dev cmake ninja-build git ca-certificates \
+      pkg-config libsystemd-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN useradd --create-home fuzzer
+USER fuzzer
+WORKDIR /home/fuzzer
+COPY --chown=fuzzer:fuzzer . src/
+
+# Every target, yaml-cpp included, is instrumented; any finding stops the program.
+RUN cmake -S src -B sanitized -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+      -DCMAKE_CXX_COMPILER=g++ \
+      "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer" \
+      "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined" \
+ && cmake --build sanitized
+
+RUN cmake -S src -B fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+      -DCMAKE_CXX_COMPILER=clang++ -DPULSA_BUILD_TESTS=OFF -DPULSA_BUILD_FUZZERS=ON \
+      "-DCMAKE_CXX_FLAGS=-fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer" \
+      "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined" \
+ && cmake --build fuzz --target pulsa-fuzz-config
+
+COPY --chown=fuzzer:fuzzer tests/fuzz/run.sh /home/fuzzer/run.sh
+CMD ["bash", "/home/fuzzer/run.sh"]

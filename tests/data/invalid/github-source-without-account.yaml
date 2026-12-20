@@ -1,0 +1,7 @@
+# A github source names the gh account that reads it.
+version: 1
+sources:
+  - name: personal
+    type: github
+    repo: example-user/knock-config
+    path: sites.yaml

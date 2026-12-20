@@ -1,0 +1,39 @@
+# 33 steps, one more than the limit.
+version: 1
+sites:
+  - name: lab
+    host: 192.0.2.10
+    open:
+      - 7000/udp
+      - 7001/udp
+      - 7002/udp
+      - 7003/udp
+      - 7004/udp
+      - 7005/udp
+      - 7006/udp
+      - 7007/udp
+      - 7008/udp
+      - 7009/udp
+      - 7010/udp
+      - 7011/udp
+      - 7012/udp
+      - 7013/udp
+      - 7014/udp
+      - 7015/udp
+      - 7016/udp
+      - 7017/udp
+      - 7018/udp
+      - 7019/udp
+      - 7020/udp
+      - 7021/udp
+      - 7022/udp
+      - 7023/udp
+      - 7024/udp
+      - 7025/udp
+      - 7026/udp
+      - 7027/udp
+      - 7028/udp
+      - 7029/udp
+      - 7030/udp
+      - 7031/udp
+      - 7032/udp

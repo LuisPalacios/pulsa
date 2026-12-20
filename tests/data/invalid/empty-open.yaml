@@ -1,0 +1,6 @@
+# An open sequence has 1 to 32 steps.
+version: 1
+sites:
+  - name: lab
+    host: 192.0.2.10
+    open: []

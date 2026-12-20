@@ -1,0 +1,12 @@
+# The reference servers of the lab: nftables and knockd, third-party code that runs only here.
+# tests/lab/lab.sh builds it; see tests/lab/README.md.
+FROM debian:stable
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends nftables knockd socat tcpdump iproute2 procps \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY server.sh /usr/local/bin/pulsa-lab-server
+RUN chmod 0755 /usr/local/bin/pulsa-lab-server
+
+ENTRYPOINT ["pulsa-lab-server"]

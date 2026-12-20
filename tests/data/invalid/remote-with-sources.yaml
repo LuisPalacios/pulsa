@@ -1,0 +1,11 @@
+# A remote file cannot name sources.
+version: 1
+sources:
+  - name: shared
+    type: file
+    path: shared-sites.yaml
+sites:
+  - name: lab
+    host: 192.0.2.10
+    open:
+      - 7000/tcp

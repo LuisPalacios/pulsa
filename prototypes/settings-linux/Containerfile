@@ -1,0 +1,21 @@
+# A place to build both Linux prototypes and to run the checks of the settings one with no desktop:
+# a private display, a private session bus and a small window manager.
+#
+#   docker build -t pulsa-settings-check -f prototypes/settings-linux/Containerfile prototypes/settings-linux
+#   docker run --rm -v "$PWD:/src:ro" pulsa-settings-check
+FROM debian:stable
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      g++ pkg-config libgtk-4-dev libsystemd-dev \
+      dbus dbus-daemon systemd xvfb xauth openbox xdotool \
+      adwaita-icon-theme fonts-cantarell \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN useradd --create-home checker
+USER checker
+# No graphics hardware in here: the toolkit draws with its software renderer.
+ENV GSK_RENDERER=cairo
+# The sources are mounted read-only, so the two prototypes are copied, built and checked in the home folder.
+WORKDIR /home/checker
+CMD ["bash", "-c", "cp -r /src/prototypes/tray-linux /src/prototypes/settings-linux . && bash tray-linux/build.sh && bash settings-linux/build.sh && bash settings-linux/check.sh headless"]

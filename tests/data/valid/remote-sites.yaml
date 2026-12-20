@@ -1,0 +1,21 @@
+# A file a source points at, as a server would offer it. Synthetic values.
+# yaml-language-server: $schema=../../../schema/pulsa-v1-remote.schema.json
+version: 1
+
+defaults:
+  delay: 200ms
+
+sites:
+  - name: gateway
+    host: gateway.example.org
+    open:
+      - 7101/udp
+      - 7102/tcp
+      - 7103/udp
+    close:
+      - 7109/udp
+    open_for: 8h
+    probe:
+      type: tcp
+      port: 2222
+      timeout: 2s

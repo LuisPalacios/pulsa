@@ -1,0 +1,8 @@
+# A typo must not knock with the wrong protocol in silence (design, section 4.3).
+version: 1
+sites:
+  - name: lab
+    host: 192.0.2.10
+    prot: udp
+    open:
+      - 7000/tcp

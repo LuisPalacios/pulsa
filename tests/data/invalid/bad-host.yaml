@@ -1,0 +1,7 @@
+# A host name cannot start with a hyphen.
+version: 1
+sites:
+  - name: lab
+    host: -gateway.example.org
+    open:
+      - 7000/tcp

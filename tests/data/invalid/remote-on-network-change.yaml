@@ -1,0 +1,8 @@
+# A remote file cannot make a site knock on a network change.
+version: 1
+sites:
+  - name: lab
+    host: 192.0.2.10
+    on_network_change: knock
+    open:
+      - 7000/tcp

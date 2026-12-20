@@ -1,0 +1,21 @@
+# The Linux tray's and settings window's checks in a container: Pulsa built from the tree with
+# libsystemd and GTK 4, then tests/tray/check-linux.sh on a private session bus with its stand-in
+# watcher, and tests/settings/check-linux.sh on a private display with a small window manager.
+# tests/tray/linux.sh builds it with a context of CMakeLists.txt, cmake/, src/ and tests/, then runs it.
+FROM debian:stable
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends g++ cmake ninja-build git ca-certificates pkg-config libsystemd-dev \
+      libgtk-4-dev dbus dbus-bin systemd python3 netcat-openbsd \
+      xvfb xauth openbox xdotool adwaita-icon-theme fonts-cantarell \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN useradd --create-home tray
+USER tray
+WORKDIR /home/tray
+COPY --chown=tray:tray . src/
+
+RUN cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPULSA_BUILD_TESTS=OFF \
+ && cmake --build build --target pulsa pulsa-tray pulsa-settings
+
+CMD ["bash", "-c", "bash src/tests/tray/check-linux.sh /home/tray/build && echo && bash src/tests/settings/check-linux.sh /home/tray/build"]

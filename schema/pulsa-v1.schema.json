@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/LuisPalacios/pulsa/main/schema/pulsa-v1.schema.json",
+  "$comment": "SPDX-License-Identifier: MIT. Copyright (c) 2026 Luis Palacios Derqui. The schemas of the format are under the MIT License, unlike the rest of Pulsa, which is GPL-3.0-or-later, so that any client or server can use them: https://raw.githubusercontent.com/LuisPalacios/pulsa/main/schema/LICENSE",
+  "title": "Pulsa configuration, version 1, local file",
+  "description": "A local Pulsa file: pulsa.yaml or a file a source of type file points at. Design section 4.3. Pulsa's loader also enforces what a schema cannot say: unique site and source names, the bounds of each duration, 256 KiB per file, 8 levels of depth, and no anchors, aliases, tags or multiple documents.",
+  "type": "object",
+  "required": ["version"],
+  "properties": {
+    "version": { "$ref": "#/$defs/version" },
+    "sources": {
+      "type": "array",
+      "maxItems": 16,
+      "items": { "$ref": "#/$defs/source" }
+    },
+    "defaults": { "$ref": "#/$defs/defaults" },
+    "sites": {
+      "type": "array",
+      "maxItems": 256,
+      "items": { "$ref": "#/$defs/site" }
+    }
+  },
+  "patternProperties": { "^x-": true },
+  "additionalProperties": false,
+  "$defs": {
+    "version": {
+      "description": "The format's version. Pulsa refuses a higher one and never guesses at a newer format.",
+      "const": 1
+    },
+    "name": {
+      "description": "1 to 64 letters, digits, dots, hyphens or underscores, unique in its list.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,64}$"
+    },
+    "ip_literal": {
+      "description": "A literal IPv4 address in dotted decimal, or an IPv6 address without brackets.",
+      "type": "string",
+      "anyOf": [
+        {
+          "pattern": "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$"
+        },
+        {
+          "maxLength": 45,
+          "pattern": "^(?!.*:::)(?!.*::.*::)[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*$"
+        }
+      ]
+    },
+    "host": {
+      "description": "A host name or a literal address, without brackets.",
+      "type": "string",
+      "anyOf": [
+        {
+          "maxLength": 253,
+          "pattern": "^(?![.-])(?!.*\\.\\.)(?!.*-$)[A-Za-z0-9.-]+$"
+        },
+        {
+          "allOf": [{ "pattern": ":" }, { "$ref": "#/$defs/ip_literal" }]
+        }
+      ]
+    },
+    "port": {
+      "description": "A port from 1 to 65535.",
+      "oneOf": [
+        { "type": "integer", "minimum": 1, "maximum": 65535 },
+        {
+          "type": "string",
+          "pattern": "^(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})$"
+        }
+      ]
+    },
+    "step": {
+      "description": "One knock: a port and its protocol, which is always written, such as 7000/udp or 7000/tcp.",
+      "type": "string",
+      "pattern": "^(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})/(tcp|udp)$"
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": { "$ref": "#/$defs/step" }
+    },
+    "duration": {
+      "description": "A whole number with a unit: ms, s, m or h. Pulsa bounds each key: delay up to 60s, probe timeout from 100ms to 60s, open_for from 1s to 720h.",
+      "type": "string",
+      "pattern": "^[0-9]+(ms|s|m|h)$"
+    },
+    "family": {
+      "description": "Which address family to knock over.",
+      "enum": ["auto", "ipv4", "ipv6"]
+    },
+    "payload": {
+      "description": "The UDP payload in hexadecimal, two digits per byte, at most 512 bytes. Quote it, so that YAML keeps it a string.",
+      "oneOf": [
+        { "type": "string", "maxLength": 1024, "pattern": "^([0-9A-Fa-f]{2})*$" },
+        { "type": "null" }
+      ]
+    },
+    "on_network_change": {
+      "description": "What a network change does to the site: probe it, or knock again.",
+      "enum": ["probe", "knock"]
+    },
+    "probe": {
+      "description": "What confirms that a site is open. Without it the site never shows as open.",
+      "type": "object",
+      "required": ["type", "port"],
+      "properties": {
+        "type": { "const": "tcp" },
+        "port": { "$ref": "#/$defs/port" },
+        "timeout": { "$ref": "#/$defs/duration" }
+      },
+      "patternProperties": { "^x-": true },
+      "additionalProperties": false
+    },
+    "defaults": {
+      "description": "Values every site of this file takes unless it sets its own.",
+      "type": "object",
+      "properties": {
+        "delay": { "$ref": "#/$defs/duration" },
+        "family": { "$ref": "#/$defs/family" },
+        "payload": { "$ref": "#/$defs/payload" },
+        "on_network_change": { "$ref": "#/$defs/on_network_change" }
+      },
+      "patternProperties": { "^x-": true },
+      "additionalProperties": false
+    },
+    "site": {
+      "description": "A site: where to knock, the sequences and the probe.",
+      "type": "object",
+      "required": ["name", "host", "open"],
+      "properties": {
+        "name": { "$ref": "#/$defs/name" },
+        "host": { "$ref": "#/$defs/host" },
+        "mode": { "description": "Version 1 knows knock.", "const": "knock" },
+        "open": { "$ref": "#/$defs/steps" },
+        "close": { "$ref": "#/$defs/steps" },
+        "delay": { "$ref": "#/$defs/duration" },
+        "family": { "$ref": "#/$defs/family" },
+        "source_address": { "$ref": "#/$defs/ip_literal" },
+        "payload": { "$ref": "#/$defs/payload" },
+        "open_for": { "$ref": "#/$defs/duration" },
+        "on_network_change": { "$ref": "#/$defs/on_network_change" },
+        "probe": { "$ref": "#/$defs/probe" }
+      },
+      "patternProperties": { "^x-": true },
+      "additionalProperties": false
+    },
+    "source": {
+      "description": "A place that holds more sites: a file in a GitHub repository read with a gh account, or a local file.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["name", "type", "account", "repo", "path"],
+          "properties": {
+            "name": { "$ref": "#/$defs/name" },
+            "type": { "const": "github" },
+            "host": { "$ref": "#/$defs/host" },
+            "account": { "type": "string", "minLength": 1 },
+            "repo": { "type": "string", "pattern": "^[^/]+/[^/]+$" },
+            "path": { "type": "string", "minLength": 1 },
+            "ref": { "type": "string", "minLength": 1 }
+          },
+          "patternProperties": { "^x-": true },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["name", "type", "path"],
+          "properties": {
+            "name": { "$ref": "#/$defs/name" },
+            "type": { "const": "file" },
+            "path": { "type": "string", "minLength": 1 }
+          },
+          "patternProperties": { "^x-": true },
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

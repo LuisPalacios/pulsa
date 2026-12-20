@@ -1,0 +1,7 @@
+version: 1
+sites:
+  - &s
+    name: a
+    host: example.org
+    open: [7000/udp]
+  - *s

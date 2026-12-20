@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Pre-push hook: no AI attribution leaves this clone, and a branch push
+# carries a rendered harness that matches its masters.
+#
+# - Every pushed commit, and an annotated tag's message, must be free of AI
+#   attribution (.githooks/ai-attribution.sh), whatever the target ref.
+# - A branch push then runs the light check on the working tree: the
+#   rendered harness matches ai/ (ai/scripts/sync.py verify). It runs only
+#   when that script exists, and it needs uv.
+# - Tag-only pushes and branch deletions skip the light check.
+# - A push to main needs the marker that ./scripts/gate.sh records when
+#   every lane passed on that exact commit (design, section 6.3).
+#
+# Setup (one time):
+#   git config core.hooksPath .githooks
+
+set -e
+
+# Git exports GIT_DIR (absolute when pushing from a linked worktree),
+# GIT_WORK_TREE and friends to hooks. Every git call a check makes would
+# then target THIS repository instead of its own temp repos. Scrub them so
+# the checks run against a clean environment.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+
+zero="0000000000000000000000000000000000000000"
+hooks_dir="$(cd "$(dirname "$0")" && pwd)"
+remote="$1"
+
+# check_attribution <ref> <sha>: every commit the push sends (not yet on the
+# remote) and an annotated tag's own message must be free of AI attribution.
+# Catches commits made before the commit-msg hook was active or with
+# --no-verify. Sets blocked=true on a finding.
+check_attribution() {
+    local ref="$1" sha="$2" commit offending
+    while read -r commit; do
+        if ! offending="$(git log -1 --format=%B "$commit" | "$hooks_dir/ai-attribution.sh")"; then
+            echo "pre-push: $ref: commit ${commit:0:12} carries AI attribution; reword it:"
+            printf '  %s\n' "$offending"
+            blocked=true
+        fi
+    done < <(git rev-list "$sha" --not --remotes="$remote")
+    if [ "$(git cat-file -t "$sha")" = tag ] &&
+        ! offending="$(git for-each-ref --format='%(contents)' "$ref" | "$hooks_dir/ai-attribution.sh")"; then
+        echo "pre-push: $ref: the tag message carries AI attribution:"
+        printf '  %s\n' "$offending"
+        blocked=true
+    fi
+}
+
+# Git passes "<local ref> <local sha> <remote ref> <remote sha>" per ref on
+# stdin. Read every line: every pushed commit must be free of AI
+# attribution, and a branch push needs the light checks.
+need_checks=false
+blocked=false
+markers="$(git rev-parse --git-common-dir)/pulsa-gate"
+while read -r local_ref local_sha remote_ref _; do
+    [ "$local_sha" = "$zero" ] && continue   # branch or tag deletion
+    check_attribution "$local_ref" "$local_sha"
+    if [ "$remote_ref" = refs/heads/main ] && [ ! -f "$markers/$local_sha" ]; then
+        echo "pre-push: main: commit ${local_sha:0:12} has not passed ./scripts/gate.sh; run it on that commit first"
+        blocked=true
+    fi
+    case "$local_ref" in refs/tags/*) continue ;; esac
+    need_checks=true
+done
+
+if [ "$blocked" = true ]; then
+    exit 1
+fi
+if [ "$need_checks" = false ]; then
+    echo "pre-push: nothing left to check"
+    exit 0
+fi
+
+cd "$(git rev-parse --show-toplevel)"
+if [ ! -f ai/scripts/sync.py ]; then
+    echo "pre-push: nothing left to check"
+    exit 0
+fi
+if ! command -v uv >/dev/null 2>&1; then
+    echo "pre-push: uv not found; the harness check cannot run"
+    exit 1
+fi
+echo "pre-push: verifying the rendered harness..."
+uv run -q ai/scripts/sync.py verify --quiet
+
+echo "pre-push: all checks passed"

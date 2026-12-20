@@ -1,0 +1,6 @@
+# Text is LF in the index and in every working copy, on the three systems:
+# shell scripts and hooks break with CRLF, and the compilers accept LF.
+* text=auto eol=lf
+# Windows command scripts need CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf

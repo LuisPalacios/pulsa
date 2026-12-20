@@ -1,0 +1,37 @@
+{
+  "attribution": {
+    "commit": "",
+    "pr": "",
+    "sessionUrl": false
+  },
+  "permissions": {
+    "allow": [
+      "Bash(uv run ai/scripts/*)",
+      "Bash(uv run -q ai/scripts/*)",
+      "Bash(uv run .claude/skills/*)",
+      "Bash(uv run -q .claude/skills/*)",
+      "Bash(./scripts/health.sh *)",
+      "Bash(./scripts/health.sh)",
+      "Bash(bash scripts/test-health-args.sh)",
+      "Bash(bash scripts/test-githooks.sh)",
+      "Bash(bash scripts/test-gh-as-owner.sh)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(git rev-parse *)",
+      "Bash(git ls-remote --heads origin *)",
+      "Bash(uv --version)",
+      "Bash(test -f scripts/health.sh)",
+      "Bash(git fetch origin)",
+      "Bash(git worktree list *)",
+      "Bash(git worktree list)",
+      "Bash(git worktree add *)",
+      "Bash(gh auth status *)",
+      "Bash(gh auth status)",
+      "Bash(./scripts/gh-as-owner.sh --owner)",
+      "Bash(./scripts/gh-as-owner.sh issue view *)",
+      "Bash(./scripts/gh-as-owner.sh issue list *)",
+      "Bash(./scripts/gh-as-owner.sh pr view *)",
+      "Bash(./scripts/gh-as-owner.sh pr list *)"
+    ]
+  }
+}

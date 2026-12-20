@@ -1,0 +1,8 @@
+# source_address is a literal address, not a name.
+version: 1
+sites:
+  - name: lab
+    host: 192.0.2.10
+    source_address: client.example.org
+    open:
+      - 7000/tcp

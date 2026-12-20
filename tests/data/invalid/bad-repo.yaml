@@ -1,0 +1,8 @@
+# repo is owner/name.
+version: 1
+sources:
+  - name: personal
+    type: github
+    account: example-user
+    repo: knock-config
+    path: sites.yaml

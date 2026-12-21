@@ -34,6 +34,7 @@ src/
     engine.cpp            The engine: probe first, the sequence at its pace, the probe retries, and the states
     monitor.cpp           The network monitor: the native event source of each system, the pause, the comparison and the resume
     service.cpp           The core's thread: queued commands, one per site, snapshots in order, the estimate and the network change
+    site_state.cpp        site_state.hpp and the local shared memory that carries the tray's site indicators to Settings
     store.cpp             pulsa.yaml and sites.yaml together; add, edit and remove rewrite sites.yaml alone
     files.cpp             Files and folders the user alone can read: 0600 and 0700, or a protected ACL
     paths.cpp             The per-user configuration folder of each system
@@ -46,15 +47,16 @@ src/
     include/pulsa/tray.hpp  The view (icon state, tooltip, menu model), the menu identifiers and TrayController
     model.cpp             build_view and parse_action: the view of a snapshot, a pure function
     controller.cpp        TrayController: the configuration folder, the Service and the network monitor
-    windows/              pulsa-tray on Windows: main.cpp (Shell_NotifyIcon, the menu) and its manifest
-    macos/                pulsa-tray.app on macOS: main.mm (NSStatusItem, the menu, SIGHUP and SIGTERM) and Info.plist.in
-    linux/                pulsa-tray on Linux: main.cpp (StatusNotifierItem and dbusmenu over sd-bus)
+    icon.cpp              The shared colour tray icon and its animation frames
+    windows/              pulsa-tray on Windows: main.cpp (Shell_NotifyIcon), panel.cpp and panel.hpp (site switches), the manifest, pulsa.rc and pulsa.ico
+    macos/                pulsa-tray.app on macOS: main.mm (NSStatusItem, NSPopover, SIGHUP and SIGTERM) with Info.plist.in and pulsa.icns
+    linux/                pulsa-tray on Linux: main.cpp (StatusNotifierItem and dbusmenu over sd-bus), pulsa.desktop and pulsa.svg
   settings/               The settings window: pulsa-settings-model, shared and with no UI code, and the window of each system
     include/pulsa/settings.hpp  The form as text, the list entries and the Editor over the core's site operations
     include/pulsa/startup.hpp  Reads and changes the tray's per-user login entry
     windows/startup.cpp   The Startup shortcut beside the installer's other Start menu entries
     startup_posix.*       The macOS LaunchAgent, Linux desktop entry and installer receipt
-    model.cpp             The Editor: load, form, save and remove, with refusals in the form's words
+    model.cpp             The Editor: site fields, live indicators, validation, saving and GitHub imports
     windows/              pulsa-settings on Windows: main.cpp (a Win32 form) and its manifest
     macos/                pulsa-settings.app on macOS: main.mm (an AppKit window) and Info.plist.in
     linux/                pulsa-settings on Linux: main.cpp (a GTK 4 window)
@@ -65,7 +67,7 @@ tests/
   test_net.cpp            The system network over loopback
   test_service.cpp        The core's thread over the fake network
   test_monitor.cpp        The network monitor with a state and a clock of its own, and the system's state and source
-  test_tray.cpp           The tray's view of a snapshot, its menu identifiers and its controller over the fake network
+  test_tray.cpp           The tray logo, site switches, menu actions, controller and file watcher over a fake network
   tray/check-windows.ps1  Scripted checks of the real pulsa-tray on Windows, read from outside the process
   tray/check-macos.sh     Scripted checks of the real pulsa-tray.app on macOS, through its trace and signals
   tray/check-linux.sh     Scripted checks of the real pulsa-tray on Linux, over D-Bus with busctl as a host would

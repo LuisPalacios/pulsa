@@ -7,6 +7,7 @@
 #include <thread>
 #include <utility>
 
+#include "pulsa/site_state.hpp"
 #include "pulsa/sources.hpp"
 #include "pulsa/store.hpp"
 #include "pulsa/tray.hpp"
@@ -37,9 +38,13 @@ struct TrayController::Impl {
     // until they stop: members are destroyed in the reverse order of their declaration.
     mutable std::mutex mutex;
     std::vector<Site> sites;
+    SiteStatePublisher publisher{folder};
+    std::vector<std::uint64_t> state_keys;
     std::string problem;
     SourceView sources;
-    bool has_remote = false;
+    std::vector<std::filesystem::path> file_sources;
+    std::vector<Source> remote_sources;
+    std::vector<Source> requested;
     std::shared_ptr<const Snapshot> snapshot = std::make_shared<Snapshot>();
     std::optional<View> shown;
 
@@ -63,19 +68,30 @@ struct TrayController::Impl {
     std::thread watcher;
 
     // The size and the time of each file that a load reads; any difference is a change.
-    std::string fingerprint() const {
-        std::string out;
+    struct FileStamp {
+        std::filesystem::path path;
+        std::uintmax_t size;
+        std::filesystem::file_time_type time;
+
+        bool operator==(const FileStamp&) const = default;
+    };
+
+    std::vector<FileStamp> fingerprint() const {
+        std::vector<FileStamp> out;
         std::error_code error;
         auto note = [&](const std::filesystem::path& path) {
-            std::error_code missing;
-            const auto size = std::filesystem::file_size(path, missing);
-            const auto time = std::filesystem::last_write_time(path, missing);
-            out += path.filename().string() + ":" +
-                   (missing ? std::string{"-"}
-                            : std::to_string(size) + "@" + std::to_string(static_cast<long long>(time.time_since_epoch().count()))) + ";";
+            out.push_back({path, std::filesystem::file_size(path, error), std::filesystem::last_write_time(path, error)});
         };
         note(folder / kHandFileName);
         note(folder / kSitesFileName);
+        std::vector<std::filesystem::path> paths;
+        {
+            std::scoped_lock lock{mutex};
+            paths = file_sources;
+        }
+        for (const auto& path : paths) {
+            note(path);
+        }
         std::vector<std::filesystem::path> cached;
         for (const auto& entry : std::filesystem::directory_iterator(folder / kCacheFolderName, error)) {
             cached.push_back(entry.path());
@@ -87,32 +103,40 @@ struct TrayController::Impl {
         return out;
     }
 
-    void watch() {
-        std::string seen = fingerprint();
+    void watch(std::vector<FileStamp> seen) {
         std::unique_lock lock{watch_mutex};
         while (!watch_wake.wait_for(lock, options.watch_interval, [this] { return watch_stop; })) {
             lock.unlock();
-            std::string now = fingerprint();
+            auto now = fingerprint();
             if (now != seen) {
                 seen = std::move(now);
                 reload(false);
+                start_refresh(false);
             }
             lock.lock();
         }
     }
 
-    View current() const { return build_view(*snapshot, sites, problem, options.now(), sources); }
+    View current() const { return build_view(*snapshot, sites, problem, sources); }
 
-    bool held(std::string_view name) const {
+    // A native menu can still be open when a new snapshot arrives. Never invert a stale click.
+    bool enabled(std::string_view id) const {
         std::scoped_lock lock{mutex};
-        return std::ranges::any_of(sources.sites, [&](const SiteNote& note) { return note.name == name && note.held; });
+        return shown && std::ranges::any_of(shown->menu, [&](const MenuItem& item) {
+            return item.id == id && item.enabled && item.switch_state != SwitchState::none;
+        });
     }
 
     // Reads the sources again unless a reading runs; then that one reads once more when it ends.
-    void start_refresh() {
+    void start_refresh(bool force = true) {
         {
             std::scoped_lock lock{mutex};
-            if (!has_remote || !options.fetcher) {
+            // Cache writes wake the watcher too. Only a new source definition warrants another fetch.
+            if (!options.fetcher || (!force && requested == remote_sources)) {
+                return;
+            }
+            requested = remote_sources;
+            if (requested.empty()) {
                 return;
             }
         }
@@ -163,6 +187,18 @@ struct TrayController::Impl {
         if (shown == view) {
             return;
         }
+        std::vector<SiteState> states;
+        states.reserve(state_keys.size());
+        for (const auto& item : view.menu) {
+            switch (item.switch_state) {
+                case SwitchState::none: break;
+                case SwitchState::on: states.push_back(SiteState::open); break;
+                case SwitchState::off: states.push_back(SiteState::closed); break;
+                case SwitchState::busy: states.push_back(SiteState::busy); break;
+                case SwitchState::unknown: states.push_back(SiteState::unknown); break;
+            }
+        }
+        publisher.publish(state_keys, states);
         shown = view;
         if (presenter) {
             presenter(view);
@@ -188,41 +224,54 @@ struct TrayController::Impl {
         next.reserve(loaded->sites.size());
         for (const LocalSite& local : loaded->sites) {
             next.push_back(local.site);
-            if (local.origin == SiteOrigin::source) {
-                next_sources.sites.push_back({local.site.name, local.source, local.held, local.stale});
-                if (local.held && std::ranges::find(next_sources.held, local.source) == next_sources.held.end()) {
+            if (local.origin == SiteOrigin::source && local.held) {
+                next_sources.held_sites.push_back(local.site.name);
+                if (std::ranges::find(next_sources.held, local.source) == next_sources.held.end()) {
                     next_sources.held.push_back(local.source);
                 }
             }
         }
         next_sources.problems = loaded->problems;
-        std::vector<Site> before;
+        auto keys = site_state_keys(next);
         {
             std::scoped_lock lock{mutex};
-            before = std::exchange(sites, next);
+            auto before = std::exchange(sites, std::move(next));
+            if (state_keys != keys) shown.reset();
+            state_keys = std::move(keys);
             problem.clear();
             sources = std::move(next_sources);
-            has_remote = std::ranges::any_of(loaded->sources,
-                                             [](const Source& source) { return source.type == SourceType::github; });
-        }
-        service.set_sites(next);
-        for (const Site& site : next) {
-            if (check_all || std::ranges::find(before, site) == before.end()) {
-                service.check(site.name);
+            file_sources.clear();
+            remote_sources.clear();
+            for (const auto& source : loaded->sources) {
+                if (source.type == SourceType::file) {
+                    file_sources.push_back(folder / source.path);
+                } else {
+                    remote_sources.push_back(source);
+                }
             }
+            // Associate the new rows only with a snapshot of these definitions. Older callbacks
+            // waiting on this lock cannot restore a previous confirmation under the new key.
+            service.set_sites(sites);
+            for (const Site& site : sites) {
+                if (check_all || std::ranges::find(before, site) == before.end()) {
+                    service.check(site.name);
+                }
+            }
+            snapshot = service.snapshot();
+            present_locked();
         }
-        std::scoped_lock lock{mutex};
-        present_locked();
     }
 };
 
 TrayController::TrayController(Network& network, std::filesystem::path folder, Presenter presenter,
                                ControllerOptions options)
     : impl_(std::make_unique<Impl>(network, std::move(folder), std::move(presenter), std::move(options))) {
+    const bool watch = impl_->options.watch_interval.count() > 0;
+    auto seen = watch ? impl_->fingerprint() : std::vector<Impl::FileStamp>{};
     impl_->reload(true);
     impl_->start_refresh();
-    if (impl_->options.watch_interval.count() > 0) {
-        impl_->watcher = std::thread([impl = impl_.get()] { impl->watch(); });
+    if (watch) {
+        impl_->watcher = std::thread(&Impl::watch, impl_.get(), std::move(seen));
     }
     if (impl_->options.watch_network) {
         Impl* impl = impl_.get();
@@ -256,21 +305,24 @@ bool TrayController::choose(std::string_view id) {
         return false;
     }
     switch (action->verb) {
-        case Verb::reload:
-            reload();
-            return true;
         case Verb::settings:
         case Verb::quit:
         case Verb::accept:
             return false;
         case Verb::open:
-            return !impl_->held(action->site) && impl_->service.open(action->site) == Accepted::yes;
-        case Verb::again:
-            return !impl_->held(action->site) && impl_->service.open(action->site, true) == Accepted::yes;
-        case Verb::close:
-            return impl_->service.close(action->site) == Accepted::yes;
-        case Verb::check:
-            return impl_->service.check(action->site) == Accepted::yes;
+        case Verb::close: {
+            if (!impl_->enabled(id)) {
+                return false;
+            }
+            const auto result = action->verb == Verb::open ? impl_->service.open(action->site)
+                                                           : impl_->service.close(action->site);
+            if (result != Accepted::yes) {
+                return false;
+            }
+            // Reflect the click even while the worker is waiting for another site's probe.
+            impl_->on_snapshot(impl_->service.snapshot());
+            return true;
+        }
     }
     return false;
 }

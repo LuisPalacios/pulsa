@@ -5,9 +5,8 @@
 //   owner. With no watcher it says so and keeps running: the tray is optional on Linux.
 // - ItemIsMenu: a host opens the menu on any click, draws it, and sends "clicked" for the entry chosen.
 // - The menu is current whenever a host asks for the layout. A change raises the revision and emits
-//   LayoutUpdated, and an entry whose label or enabled flag changed is also announced with
-//   ItemsPropertiesUpdated, because a host may keep the labels it already has.
-// - The icon is a pixmap in five sizes, one shape per state.
+//   LayoutUpdated. ItemsPropertiesUpdated also updates hosts that cache labels and toggle states.
+// - The host gets the shared logo in five sizes. A timer advances it only while busy.
 // - The controller calls the presenter on the core's thread: the view waits under a lock and an
 //   eventfd wakes the event loop, which applies it.
 // - SIGHUP reloads the configuration; SIGINT and SIGTERM quit; SIGUSR1 opens the settings window.
@@ -19,6 +18,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <sys/eventfd.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -37,6 +37,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "pulsa/paths.hpp"
@@ -45,6 +46,7 @@
 namespace {
 
 using pulsa::tray::IconState;
+using pulsa::tray::SwitchState;
 
 constexpr char kWatcherName[] = "org.kde.StatusNotifierWatcher";
 constexpr char kWatcherPath[] = "/StatusNotifierWatcher";
@@ -60,14 +62,19 @@ struct Node {
     std::string label;
     bool enabled = true;
     bool separator = false;
+    std::optional<int> toggle;  // dbusmenu checkmark, with -1 for an indeterminate state
     std::vector<Node> children;
 };
+
+using Properties = std::tuple<std::string, bool, std::optional<int>>;  // label, enabled, toggle
 
 struct App {
     sd_event* event = nullptr;
     sd_bus* bus = nullptr;
     std::string bus_name;
     int wake_fd = -1;
+    sd_event_source* animation = nullptr;
+    unsigned frame = 0;
 
     std::mutex pending_mutex;
     std::optional<pulsa::tray::View> pending;  // written on the core's thread
@@ -77,7 +84,7 @@ struct App {
     std::uint32_t revision = 1;
     std::map<std::string, int> ids;  // a key that says what an entry is, and its dbusmenu id
     int next_id = 1;
-    std::map<int, std::pair<std::string, bool>> announced;  // label and enabled, as a host last learned them
+    std::map<int, Properties> announced;
 
     std::filesystem::path folder;
     std::unique_ptr<pulsa::Network> network;
@@ -90,75 +97,47 @@ void note(std::string_view text) { std::fprintf(stderr, "pulsa-tray: %.*s\n", st
 
 // --- the icon, drawn at run time --------------------------------------------------------
 
-struct Rgb {
-    std::uint8_t r, g, b;
-};
+constexpr std::uint64_t kFrameUsec = pulsa::tray::kFrameMs * 1000ULL;
 
-Rgb icon_colour(IconState state) {
-    switch (state) {
-        case IconState::unknown:
-            return {0x8C, 0x8C, 0x8C};
-        case IconState::closed:
-            return {0xD9, 0x4F, 0x45};
-        case IconState::busy:
-            return {0xE8, 0xA3, 0x17};
-        case IconState::open:
-            return {0x2E, 0xB6, 0x5C};
-    }
-    return {0, 0, 0};
+int advance_icon(sd_event_source* timer, std::uint64_t, void*) {
+    g.frame = (g.frame + 1) % pulsa::tray::kIconFrames;
+    sd_bus_emit_signal(g.bus, kItemPath, kItemInterface, "NewIcon", "");
+    // Reschedule from now so the host never gets a burst of missed frames after a delay.
+    std::uint64_t now = 0;
+    int r = sd_event_now(g.event, CLOCK_MONOTONIC, &now);
+    if (r >= 0) r = sd_event_source_set_time(timer, now + kFrameUsec);
+    if (r >= 0) r = sd_event_source_set_enabled(timer, SD_EVENT_ONESHOT);
+    return r;
 }
 
-// Each state has its own shape, so colour is never the only signal.
-bool inside_shape(IconState state, double x, double y) {
-    double dx = x - 0.5;
-    double dy = y - 0.5;
-    double r2 = dx * dx + dy * dy;
-    auto within = [r2](double radius) { return r2 <= radius * radius; };
-    switch (state) {
-        case IconState::open:
-            return within(0.44);
-        case IconState::closed:
-            return within(0.44) && !within(0.27);
-        case IconState::busy:
-            return within(0.44) && !(dx > 0 && dy < 0);
-        case IconState::unknown:
-            return (within(0.44) && !within(0.32)) || within(0.13);
-    }
-    return false;
-}
-
-// ARGB32 in network byte order, as the specification asks: A, R, G, B for each pixel.
-std::vector<std::uint8_t> render_argb(IconState state, int size) {
-    constexpr int samples = 4;
-    Rgb colour = icon_colour(state);
-    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size) * static_cast<std::size_t>(size) * 4);
-    for (int py = 0; py < size; ++py) {
-        for (int px = 0; px < size; ++px) {
-            int hits = 0;
-            for (int sy = 0; sy < samples; ++sy) {
-                for (int sx = 0; sx < samples; ++sx) {
-                    double x = (px + (sx + 0.5) / samples) / size;
-                    double y = (py + (sy + 0.5) / samples) / size;
-                    hits += inside_shape(state, x, y) ? 1 : 0;
-                }
-            }
-            std::size_t at = (static_cast<std::size_t>(py) * static_cast<std::size_t>(size) + static_cast<std::size_t>(px)) * 4;
-            bytes[at + 0] = static_cast<std::uint8_t>(hits * 255 / (samples * samples));
-            bytes[at + 1] = colour.r;
-            bytes[at + 2] = colour.g;
-            bytes[at + 3] = colour.b;
+void set_animation(IconState state) {
+    g.animation = sd_event_source_disable_unref(g.animation);
+    g.frame = 0;
+    if (state == IconState::busy) {
+        std::uint64_t now = 0;
+        if (sd_event_now(g.event, CLOCK_MONOTONIC, &now) < 0 ||
+            sd_event_add_time(g.event, &g.animation, CLOCK_MONOTONIC, now + kFrameUsec, 1000, advance_icon, nullptr) < 0) {
+            note("could not start the icon animation");
         }
+    }
+}
+
+// Render only the sizes a host requests, at most once per state and animation frame.
+const std::vector<std::uint8_t>& pixmap(int size) {
+    static std::map<std::tuple<IconState, unsigned, int>, std::vector<std::uint8_t>> cache;
+    const auto state = g.shown ? g.shown->icon : IconState::unknown;
+    auto& bytes = cache[{state, g.frame, size}];
+    if (bytes.empty()) {
+        bytes = pulsa::tray::render_argb(state, size, g.frame);
     }
     return bytes;
 }
-
-IconState shown_icon() { return g.shown ? g.shown->icon : IconState::unknown; }
 
 int append_pixmaps(sd_bus_message* reply, bool filled) {
     constexpr std::array<int, 5> sizes{16, 22, 24, 32, 48};
     int r = sd_bus_message_open_container(reply, 'a', "(iiay)");
     for (int size : filled ? std::span<const int>{sizes} : std::span<const int>{}) {
-        std::vector<std::uint8_t> bytes = render_argb(shown_icon(), size);
+        const auto& bytes = pixmap(size);
         if (r >= 0) r = sd_bus_message_open_container(reply, 'r', "iiay");
         if (r >= 0) r = sd_bus_message_append(reply, "ii", size, size);
         if (r >= 0) r = sd_bus_message_append_array(reply, 'y', bytes.data(), bytes.size());
@@ -192,9 +171,8 @@ int id_for(const std::string& key) {
     return found->second;
 }
 
-// The key of an entry is its parent's key and what it is there: its action, the site it opens, or
-// the rank of a separator or a line of text. So "the site lab" keeps its id while its label changes.
-Node convert(const std::vector<pulsa::tray::MenuItem>& items, const std::string& parent) {
+// Key a switch by the full action so a delayed click on Open can never invoke Close.
+Node convert(const std::vector<pulsa::tray::MenuItem>& items) {
     Node node;
     int separators = 0;
     int texts = 0;
@@ -202,20 +180,24 @@ Node convert(const std::vector<pulsa::tray::MenuItem>& items, const std::string&
         Node child;
         std::string key;
         if (item.separator) {
-            key = parent + "/sep" + std::to_string(separators++);
+            key = "sep" + std::to_string(separators++);
             child.separator = true;
         } else if (!item.id.empty()) {
-            key = parent + "/" + item.id;
-        } else if (!item.children.empty()) {
-            key = parent + "/sub:" + item.label;
+            key = item.id;
         } else {
-            key = parent + "/text" + std::to_string(texts++);
+            key = "text" + std::to_string(texts++);
         }
         child.id = id_for(key);
         child.action = item.id;
-        child.label = menu_text(item.detail.empty() ? item.label : item.label + ": " + item.detail);
+        child.label = menu_text(item.label);
+        // The host draws one label per row and owns the toggle's appearance.
+        if (item.switch_state == SwitchState::busy && !item.progress.empty()) {
+            child.label += " · " + menu_text(item.progress);
+        }
         child.enabled = item.enabled;
-        child.children = convert(item.children, key).children;
+        if (item.switch_state != SwitchState::none) {
+            child.toggle = item.switch_state == SwitchState::on ? 1 : item.switch_state == SwitchState::off ? 0 : -1;
+        }
         node.children.push_back(std::move(child));
     }
     return node;
@@ -240,19 +222,44 @@ void collect(const Node& node, std::vector<const Node*>& out) {
     }
 }
 
+int append_properties(sd_bus_message* reply, const Node& node, const std::vector<std::string>& names, bool update = false) {
+    auto wanted = [&names](std::string_view name) { return names.empty() || std::ranges::find(names, name) != names.end(); };
+    int r = sd_bus_message_open_container(reply, 'a', "{sv}");
+    if (node.separator) {
+        if (r >= 0 && wanted("type")) r = sd_bus_message_append(reply, "{sv}", "type", "s", "separator");
+    } else {
+        if (r >= 0 && node.id != 0 && wanted("label")) r = sd_bus_message_append(reply, "{sv}", "label", "s", node.label.c_str());
+        // A host must also hear when a disabled switch returns to the default enabled state.
+        if (r >= 0 && (update || !node.enabled) && wanted("enabled")) {
+            r = sd_bus_message_append(reply, "{sv}", "enabled", "b", node.enabled ? 1 : 0);
+        }
+        if (r >= 0 && node.toggle && wanted("toggle-type")) {
+            r = sd_bus_message_append(reply, "{sv}", "toggle-type", "s", "checkmark");
+        }
+        if (r >= 0 && node.toggle && wanted("toggle-state")) {
+            r = sd_bus_message_append(reply, "{sv}", "toggle-state", "i", *node.toggle);
+        }
+        if (r >= 0 && !node.children.empty() && wanted("children-display")) {
+            r = sd_bus_message_append(reply, "{sv}", "children-display", "s", "submenu");
+        }
+    }
+    if (r < 0) {
+        return r;
+    }
+    return sd_bus_message_close_container(reply);
+}
+
 void announce_changed_entries() {
-    std::vector<const Node*> nodes;
-    collect(g.root, nodes);
-    std::map<int, std::pair<std::string, bool>> now;
+    std::map<int, Properties> now;
     std::vector<const Node*> changed;
-    for (const Node* node : nodes) {
-        if (node->id == 0 || node->separator) {
+    for (const Node& node : g.root.children) {
+        if (node.separator) {
             continue;
         }
-        now[node->id] = {node->label, node->enabled};
-        auto before = g.announced.find(node->id);
-        if (before != g.announced.end() && before->second != now[node->id]) {
-            changed.push_back(node);
+        now[node.id] = {node.label, node.enabled, node.toggle};
+        auto before = g.announced.find(node.id);
+        if (before != g.announced.end() && before->second != now[node.id]) {
+            changed.push_back(&node);
         }
     }
     g.announced = std::move(now);
@@ -265,10 +272,7 @@ void announce_changed_entries() {
     for (const Node* node : changed) {
         if (r >= 0) r = sd_bus_message_open_container(signal, 'r', "ia{sv}");
         if (r >= 0) r = sd_bus_message_append(signal, "i", node->id);
-        if (r >= 0) r = sd_bus_message_open_container(signal, 'a', "{sv}");
-        if (r >= 0) r = sd_bus_message_append(signal, "{sv}", "label", "s", node->label.c_str());
-        if (r >= 0) r = sd_bus_message_append(signal, "{sv}", "enabled", "b", node->enabled ? 1 : 0);
-        if (r >= 0) r = sd_bus_message_close_container(signal);
+        if (r >= 0) r = append_properties(signal, *node, {}, true);
         if (r >= 0) r = sd_bus_message_close_container(signal);
     }
     if (r >= 0) r = sd_bus_message_close_container(signal);
@@ -285,7 +289,7 @@ void apply(const pulsa::tray::View& view) {
     bool icon_changed = !g.shown || g.shown->icon != view.icon;
     bool tip_changed = !g.shown || g.shown->tooltip != view.tooltip;
     g.shown = view;
-    g.root = convert(view.menu, "");
+    g.root = convert(view.menu);
     ++g.revision;
     if (g.bus == nullptr) {
         announce_changed_entries();
@@ -294,6 +298,7 @@ void apply(const pulsa::tray::View& view) {
     sd_bus_emit_signal(g.bus, kMenuPath, kMenuInterface, "LayoutUpdated", "ui", g.revision, 0);
     announce_changed_entries();
     if (icon_changed) {
+        set_animation(view.icon);
         sd_bus_emit_signal(g.bus, kItemPath, kItemInterface, "NewIcon", "");
     }
     if (tip_changed) {
@@ -301,7 +306,7 @@ void apply(const pulsa::tray::View& view) {
     }
 }
 
-// The view now, so that an estimate of time left is current when a host reads the menu.
+// Read the latest state even if the core's wake-up is still in the queue.
 void refresh() {
     if (g.controller) {
         apply(g.controller->view());
@@ -351,7 +356,7 @@ void start_settings(const std::string& accept = {}) {
     }
 }
 
-void choose(const std::string& action) {
+void choose(std::string action) {
     if (action == "quit") {
         sd_event_exit(g.event, 0);
         return;
@@ -383,24 +388,6 @@ std::vector<std::string> read_names(sd_bus_message* message) {
         std::free(list);
     }
     return names;
-}
-
-int append_properties(sd_bus_message* reply, const Node& node, const std::vector<std::string>& names) {
-    auto wanted = [&names](std::string_view name) { return names.empty() || std::ranges::find(names, name) != names.end(); };
-    int r = sd_bus_message_open_container(reply, 'a', "{sv}");
-    if (node.separator) {
-        if (r >= 0 && wanted("type")) r = sd_bus_message_append(reply, "{sv}", "type", "s", "separator");
-    } else {
-        if (r >= 0 && node.id != 0 && wanted("label")) r = sd_bus_message_append(reply, "{sv}", "label", "s", node.label.c_str());
-        if (r >= 0 && !node.enabled && wanted("enabled")) r = sd_bus_message_append(reply, "{sv}", "enabled", "b", 0);
-        if (r >= 0 && !node.children.empty() && wanted("children-display")) {
-            r = sd_bus_message_append(reply, "{sv}", "children-display", "s", "submenu");
-        }
-    }
-    if (r < 0) {
-        return r;
-    }
-    return sd_bus_message_close_container(reply);
 }
 
 // One node of the layout: (ia{sv}av), where each child is a variant that holds the same structure.
@@ -463,6 +450,7 @@ int menu_get_group_properties(sd_bus_message* message, void*, sd_bus_error*) {
     }
     std::vector<int> wanted_ids(ids, ids + size / sizeof(int));
     std::vector<std::string> names = read_names(message);
+    refresh();
     std::vector<const Node*> nodes;
     collect(g.root, nodes);
     sd_bus_message* reply = nullptr;
@@ -491,6 +479,7 @@ int menu_get_property(sd_bus_message* message, void*, sd_bus_error* error) {
     if (r < 0) {
         return r;
     }
+    refresh();
     const Node* node = find_node(g.root, id);
     if (node == nullptr) {
         return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "no menu item %d", id);
@@ -498,6 +487,8 @@ int menu_get_property(sd_bus_message* message, void*, sd_bus_error* error) {
     std::string_view wanted = name;
     if (wanted == "label") return sd_bus_reply_method_return(message, "v", "s", node->label.c_str());
     if (wanted == "enabled") return sd_bus_reply_method_return(message, "v", "b", node->enabled ? 1 : 0);
+    if (wanted == "toggle-type") return sd_bus_reply_method_return(message, "v", "s", node->toggle ? "checkmark" : "");
+    if (wanted == "toggle-state") return sd_bus_reply_method_return(message, "v", "i", node->toggle.value_or(-1));
     if (wanted == "visible") return sd_bus_reply_method_return(message, "v", "b", 1);
     if (wanted == "type") return sd_bus_reply_method_return(message, "v", "s", node->separator ? "separator" : "standard");
     if (wanted == "children-display") {
@@ -614,11 +605,11 @@ int item_get(sd_bus*, const char*, const char*, const char* property, sd_bus_mes
     if (name == "IconPixmap") return append_pixmaps(reply, true);
     if (name == "OverlayIconPixmap" || name == "AttentionIconPixmap") return append_pixmaps(reply, false);
     if (name == "ToolTip") {
-        std::string tip = g.shown ? g.shown->tooltip : std::string{"Pulsa"};
+        const char* tip = g.shown ? g.shown->tooltip.c_str() : "Pulsa";
         int r = sd_bus_message_open_container(reply, 'r', "sa(iiay)ss");
         if (r >= 0) r = sd_bus_message_append(reply, "s", "");
         if (r >= 0) r = append_pixmaps(reply, false);
-        if (r >= 0) r = sd_bus_message_append(reply, "ss", "Pulsa", tip.c_str());
+        if (r >= 0) r = sd_bus_message_append(reply, "ss", tip, "");
         if (r >= 0) r = sd_bus_message_close_container(reply);
         return r;
     }
@@ -755,7 +746,8 @@ int on_wake(sd_event_source*, int fd, std::uint32_t, void*) {
 }
 
 int on_hangup(sd_event_source*, const signalfd_siginfo*, void*) {
-    choose("reload");
+    g.controller->reload();
+    refresh();
     return 0;
 }
 
@@ -848,6 +840,7 @@ int main(int argc, char** argv) {
     register_item();
 
     sd_event_loop(g.event);
+    g.animation = sd_event_source_disable_unref(g.animation);
 
     // The controller stops the core's thread and the monitor before the network goes.
     g.controller.reset();

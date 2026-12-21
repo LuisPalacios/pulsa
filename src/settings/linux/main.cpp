@@ -5,7 +5,7 @@
 //   "Show the sequences" is ticked.
 // - GApplication runs one copy over the session bus: a second one hands its command line to the
 //   first, which brings its window forward, and leaves.
-// - Alt letters jump to the fields, Enter saves and Escape closes.
+// - Alt letters jump to the fields, Enter saves and Escape leaves the current page.
 // - A source is checked through gh on a thread of its own; the result comes back through g_idle_add.
 // - --trace FILE writes the list, the status line and the window's state, for scripted checks. It never
 //   holds a value of the form: the list holds names, and a status line names a field and never repeats it.
@@ -31,12 +31,16 @@ namespace {
 
 using pulsa::settings::Field;
 using pulsa::settings::Form;
+using pulsa::settings::SiteState;
 
 constexpr const char* kApplicationId = "io.github.luispalacios.PulsaSettings";
 
 struct App {
     GtkApplication* application = nullptr;
     GtkWidget* window = nullptr;
+    GtkWidget* pages = nullptr;
+    GtkWidget* imports = nullptr;
+    GtkWidget* details = nullptr;
     GtkWidget* list = nullptr;
     GtkWidget* name = nullptr;
     GtkWidget* host = nullptr;
@@ -92,6 +96,7 @@ void set_text(GtkWidget* widget, const std::string& text) { gtk_editable_set_tex
 void show_status(std::string_view text) {
     const std::string copy{text};
     gtk_label_set_text(GTK_LABEL(g.status), copy.c_str());
+    gtk_widget_set_visible(g.status, !copy.empty());
     trace("status: " + copy);
 }
 
@@ -107,18 +112,52 @@ GtkWidget* field_widget(Field field) {
     return g.name;
 }
 
+void show_states() {
+    std::size_t index = 0;
+    for (GtkWidget* row = gtk_widget_get_first_child(g.list); row; row = gtk_widget_get_next_sibling(row)) {
+        GtkWidget* dot = gtk_widget_get_last_child(gtk_list_box_row_get_child(GTK_LIST_BOX_ROW(row)));
+        const char* text = "Unknown";
+        const char* color = "#777F8B";
+        switch (g.editor->state(index++)) {
+            case SiteState::open: text = "Open"; color = "#27855C"; break;
+            case SiteState::closed: text = "Closed"; color = "#B75D61"; break;
+            case SiteState::busy: text = "Busy"; color = "#8CBFC3"; break;
+            case SiteState::unknown: break;
+        }
+        const std::string markup = std::string{"<span foreground='"} + color + "'>●</span>";
+        gtk_label_set_markup(GTK_LABEL(dot), markup.c_str());
+        gtk_widget_set_tooltip_text(dot, text);
+        gtk_accessible_update_property(GTK_ACCESSIBLE(dot), GTK_ACCESSIBLE_PROPERTY_LABEL, text, -1);
+    }
+}
+
+gboolean refresh_states(gpointer) {
+    if (gtk_widget_get_mapped(g.list) && g.editor->refresh_states()) {
+        show_states();
+    }
+    return G_SOURCE_CONTINUE;
+}
+
 void fill_list() {
     g.filling = true;
     while (GtkWidget* row = gtk_widget_get_first_child(g.list)) {
         gtk_list_box_remove(GTK_LIST_BOX(g.list), row);
     }
     for (const pulsa::settings::Entry& entry : g.editor->entries()) {
-        GtkWidget* label = gtk_label_new(pulsa::settings::entry_label(entry).c_str());
+        GtkWidget* line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        gtk_widget_set_margin_start(line, 8);
+        gtk_widget_set_margin_end(line, 8);
+        gtk_widget_set_size_request(line, -1, 32);
+        GtkWidget* label = gtk_label_new(entry.name.c_str());
+        gtk_widget_set_tooltip_text(label, pulsa::settings::entry_label(entry).c_str());
+        gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
         gtk_label_set_xalign(GTK_LABEL(label), 0);
-        gtk_widget_set_margin_start(label, 6);
-        gtk_widget_set_margin_end(label, 6);
-        gtk_list_box_append(GTK_LIST_BOX(g.list), label);
+        gtk_widget_set_hexpand(label, TRUE);
+        gtk_box_append(GTK_BOX(line), label);
+        gtk_box_append(GTK_BOX(line), gtk_label_new(nullptr));
+        gtk_list_box_append(GTK_LIST_BOX(g.list), line);
     }
+    show_states();
     g.filling = false;
 }
 
@@ -135,6 +174,7 @@ void select_row(std::optional<std::size_t> index) {
 // Puts a site in the form, or empties it for a new one. The sequences are hidden again.
 void load_form(std::optional<std::size_t> index) {
     g.editing = index;
+    gtk_label_set_text(GTK_LABEL(g.details), index ? "Site details" : "New site");
     gtk_check_button_set_active(GTK_CHECK_BUTTON(g.show), FALSE);
     const Form form = g.editor->form(index);
     set_text(g.name, form.name);
@@ -146,12 +186,51 @@ void load_form(std::optional<std::size_t> index) {
     for (GtkWidget* widget : {g.name, g.host, g.open, g.close_sequence, g.probe}) {
         gtk_editable_set_editable(GTK_EDITABLE(widget), editable);
     }
-    gtk_widget_set_sensitive(g.save, editable);
-    gtk_widget_set_sensitive(g.remove, index && editable ? TRUE : FALSE);
+    gtk_widget_set_sensitive(g.save, editable && !g.checking);
+    gtk_widget_set_sensitive(g.remove, index && editable && !g.checking);
     show_status(g.editor->note(index));
 }
 
 // --- sources -----------------------------------------------------------------------
+
+void show_page(bool importing) {
+    // GTK may focus a list row while moving between pages. Keep the draft and the selection.
+    g.filling = true;
+    gtk_stack_set_visible_child_name(GTK_STACK(g.pages), importing ? "github" : "sites");
+    gtk_window_set_default_widget(GTK_WINDOW(g.window), importing ? g.save_source : g.save);
+    gtk_widget_grab_focus(importing ? g.account : g.imports);
+    g.filling = false;
+    trace(importing ? "page: GitHub" : "page: Sites");
+}
+
+void on_imports(GtkButton*, gpointer) {
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(g.show), FALSE);
+    show_page(true);
+}
+
+void on_back(GtkButton*, gpointer) { show_page(false); }
+
+bool importing() { return g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(g.pages)), "github") == 0; }
+
+// Keep a local draft when an import changes the editor's list, even if the rows move.
+std::string selected_site() {
+    return g.editing ? g.editor->entries()[*g.editing].name : std::string{};
+}
+
+void refresh_sites(const std::string& name) {
+    const bool draft = gtk_editable_get_editable(GTK_EDITABLE(g.name));
+    fill_list();
+    const auto selected = g.editor->index_of(name);
+    select_row(selected);
+    if (draft && (!g.editing || (selected && g.editor->editable(selected)))) {
+        g.editing = selected;
+        gtk_widget_set_sensitive(g.save, TRUE);
+        gtk_widget_set_sensitive(g.remove, selected.has_value());
+    } else {
+        load_form(selected);
+    }
+    trace_list();
+}
 
 void trace_sources() {
     std::string line = "sources:";
@@ -173,7 +252,10 @@ void fill_sources(std::optional<std::size_t> select) {
         gtk_list_box_remove(GTK_LIST_BOX(g.sources), row);
     }
     for (const pulsa::settings::SourceEntry& entry : g.editor->sources()) {
-        GtkWidget* label = gtk_label_new(pulsa::settings::source_label(entry).c_str());
+        const auto text = pulsa::settings::source_label(entry);
+        GtkWidget* label = gtk_label_new(text.c_str());
+        gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+        gtk_widget_set_tooltip_text(label, text.c_str());
         gtk_label_set_xalign(GTK_LABEL(label), 0);
         gtk_widget_set_margin_start(label, 6);
         gtk_widget_set_margin_end(label, 6);
@@ -186,8 +268,7 @@ void fill_sources(std::optional<std::size_t> select) {
     g.filling = false;
 }
 
-// What the Sources section lets me do: nothing while gh is checking, nothing but New on a source of
-// pulsa.yaml.
+// Only imports saved by Pulsa can be changed. Freeze those controls while gh is checking.
 void enable_source_controls() {
     const bool chosen = g.source && *g.source < g.editor->sources().size();
     const bool own = !chosen || g.editor->sources()[*g.source].own;
@@ -207,9 +288,10 @@ void load_source(std::optional<std::size_t> index) {
     const pulsa::settings::SourceEntry entry = chosen ? g.editor->sources()[*index] : pulsa::settings::SourceEntry{};
     set_text(g.account, entry.account);
     set_text(g.link, entry.link);
+    gtk_button_set_label(GTK_BUTTON(g.save_source), chosen ? "_Update" : "I_mport");
     enable_source_controls();
     if (!chosen) {
-        show_source_status("New source: the gh account that can open the file, and the link to it as GitHub shows it.");
+        show_source_status("I'll use “gh” to download the link. Paste it exactly as shown in GitHub.");
     } else if (!entry.own) {
         show_source_status(entry.status + " It is written by hand in pulsa.yaml; change it there.");
     } else {
@@ -217,8 +299,8 @@ void load_source(std::optional<std::size_t> index) {
     }
 }
 
-void on_source_selected(GtkListBox*, GtkListBoxRow* row, gpointer) {
-    if (g.filling || g.checking) {
+void on_source_selected(GtkListBox* list, GtkListBoxRow* row, gpointer) {
+    if (g.filling || g.checking || !gtk_widget_get_mapped(GTK_WIDGET(list))) {
         return;
     }
     load_source(row == nullptr ? std::nullopt
@@ -240,9 +322,9 @@ struct Checked {
 gboolean on_source_checked(gpointer data) {
     std::unique_ptr<Checked> checked{static_cast<Checked*>(data)};
     g.checking = false;
+    const auto name = selected_site();
     const std::optional<std::string> problem = g.editor->load();
-    fill_list();
-    load_form(std::nullopt);
+    refresh_sites(name);
     const std::optional<std::size_t> index =
         checked->result.ok ? g.editor->source_index(checked->result.name) : g.source;
     fill_sources(index);
@@ -251,9 +333,10 @@ gboolean on_source_checked(gpointer data) {
         // Keep what was typed, so it can be corrected.
         set_text(g.account, checked->account);
         set_text(g.link, checked->link);
-        gtk_widget_grab_focus(checked->account.empty() ? g.account : g.link);
+        if (importing()) {
+            gtk_widget_grab_focus(checked->account.empty() ? g.account : g.link);
+        }
     }
-    trace_list();
     trace_sources();
     show_source_status(problem ? "The configuration has an error: " + *problem : checked->result.message);
     return G_SOURCE_REMOVE;
@@ -269,8 +352,15 @@ void on_save_source(GtkWidget*, gpointer) {
         g.source && *g.source < g.editor->sources().size() ? g.editor->sources()[*g.source].name : std::string{};
     std::string account = text_of(g.account);
     std::string link = text_of(g.link);
+    // A raw link can carry temporary credentials. Keep only the file path, even on a failed check.
+    if (const auto suffix = link.find_first_of("?#"); suffix != std::string::npos) {
+        link.resize(suffix);
+        set_text(g.link, link);
+    }
     g.checking = true;
     enable_source_controls();
+    gtk_widget_set_sensitive(g.save, FALSE);
+    gtk_widget_set_sensitive(g.remove, FALSE);
     show_source_status("Checking with gh\u2026");
     std::thread([folder = g.editor->folder(), replacing, account = std::move(account), link = std::move(link)] {
         pulsa::GhFetcher fetcher;
@@ -279,8 +369,9 @@ void on_save_source(GtkWidget*, gpointer) {
     }).detach();
 }
 
-void on_row_selected(GtkListBox*, GtkListBoxRow* row, gpointer) {
-    if (g.filling) {
+void on_row_selected(GtkListBox* list, GtkListBoxRow* row, gpointer) {
+    // GTK clears the selection during teardown, after the heading may have gone away.
+    if (g.filling || !gtk_widget_get_mapped(GTK_WIDGET(list))) {
         return;
     }
     load_form(row == nullptr ? std::nullopt : std::optional<std::size_t>{static_cast<std::size_t>(gtk_list_box_row_get_index(row))});
@@ -317,17 +408,16 @@ void remove_answered(bool yes) {
         return;
     }
     if (g.question_for_source) {
+        const auto site = selected_site();
         const std::string name = g.editor->sources()[*index].name;
         auto removed = g.editor->remove_source_at(*index);
         if (!removed) {
             show_source_status(removed.error());
             return;
         }
-        fill_list();
-        load_form(std::nullopt);
+        refresh_sites(site);
         fill_sources(std::nullopt);
         load_source(std::nullopt);
-        trace_list();
         trace_sources();
         show_source_status("Removed the source " + name + ".");
         return;
@@ -350,11 +440,20 @@ gboolean on_question_closed(GtkWindow*, gpointer) {
     return TRUE;
 }
 
+gboolean on_escape(GtkWidget* window, GVariant*, gpointer) {
+    if (window == g.window && importing()) {
+        show_page(false);
+    } else {
+        gtk_window_close(GTK_WINDOW(window));
+    }
+    return TRUE;
+}
+
 void close_on_escape(GtkWidget* window) {
     GtkEventController* keys = gtk_shortcut_controller_new();
     gtk_shortcut_controller_add_shortcut(GTK_SHORTCUT_CONTROLLER(keys),
                                          gtk_shortcut_new(gtk_keyval_trigger_new(GDK_KEY_Escape, static_cast<GdkModifierType>(0)),
-                                                          gtk_named_action_new("window.close")));
+                                                          gtk_callback_action_new(on_escape, nullptr, nullptr)));
     gtk_widget_add_controller(window, keys);
 }
 
@@ -498,7 +597,7 @@ void show_accept(const std::filesystem::path& folder, const std::string& source)
 
 GtkWidget* field(GtkGrid* grid, int row, const char* label_text, GtkWidget* widget) {
     GtkWidget* label = gtk_label_new_with_mnemonic(label_text);
-    gtk_widget_set_halign(label, GTK_ALIGN_END);
+    gtk_widget_set_halign(label, GTK_ALIGN_START);
     gtk_label_set_mnemonic_widget(GTK_LABEL(label), widget);
     gtk_widget_set_hexpand(widget, TRUE);
     g_object_set(widget, "activates-default", TRUE, nullptr);  // Enter in a field is the default button
@@ -513,11 +612,31 @@ GtkWidget* button(const char* label, GCallback clicked) {
     return widget;
 }
 
-void build_window() {
-    g.window = gtk_application_window_new(g.application);
-    gtk_window_set_title(GTK_WINDOW(g.window), "Pulsa settings");
-    gtk_window_set_resizable(GTK_WINDOW(g.window), FALSE);
+GtkWidget* heading(const char* text) {
+    GtkWidget* label = gtk_label_new(text);
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_widget_add_css_class(label, "heading");
+    return label;
+}
 
+GtkWidget* scrolled_list(GtkWidget* list, int width, int height) {
+    GtkWidget* scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), list);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_has_frame(GTK_SCROLLED_WINDOW(scroll), TRUE);
+    gtk_widget_set_size_request(scroll, width, height);
+    return scroll;
+}
+
+GtkWidget* actions(GtkWidget* first, GtkWidget* second, GtkAlign align) {
+    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(box, align);
+    gtk_box_append(GTK_BOX(box), first);
+    gtk_box_append(GTK_BOX(box), second);
+    return box;
+}
+
+GtkWidget* sites_page() {
     g.list = gtk_list_box_new();
     gtk_list_box_set_selection_mode(GTK_LIST_BOX(g.list), GTK_SELECTION_SINGLE);
     g_signal_connect(g.list, "row-selected", G_CALLBACK(on_row_selected), nullptr);
@@ -525,25 +644,9 @@ void build_window() {
     // One stop for the Tab key, with the arrows moving inside. Before this release Tab stops at every row.
     gtk_list_box_set_tab_behavior(GTK_LIST_BOX(g.list), GTK_LIST_TAB_ITEM);
 #endif
-    GtkWidget* scroll = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), g.list);
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-    gtk_scrolled_window_set_has_frame(GTK_SCROLLED_WINDOW(scroll), TRUE);
-    gtk_widget_set_size_request(scroll, 250, 230);
-    gtk_widget_set_vexpand(scroll, TRUE);
-
-    GtkWidget* add = button("_Add", G_CALLBACK(on_add));
-    g.remove = button("_Remove", G_CALLBACK(on_remove));
-    GtkWidget* list_buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_box_append(GTK_BOX(list_buttons), add);
-    gtk_box_append(GTK_BOX(list_buttons), g.remove);
-    GtkWidget* left = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-    gtk_box_append(GTK_BOX(left), scroll);
-    gtk_box_append(GTK_BOX(left), list_buttons);
-
     GtkWidget* grid = gtk_grid_new();
-    gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
-    gtk_grid_set_column_spacing(GTK_GRID(grid), 8);
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 10);
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 14);
     g.name = field(GTK_GRID(grid), 0, "_Name", gtk_entry_new());
     g.host = field(GTK_GRID(grid), 1, "_Host", gtk_entry_new());
     g.open = field(GTK_GRID(grid), 2, "_Open sequence", gtk_password_entry_new());
@@ -554,105 +657,132 @@ void build_window() {
         g_object_bind_property(g.show, "active", gtk_editable_get_delegate(GTK_EDITABLE(secret)), "visibility", G_BINDING_DEFAULT);
     }
     g.probe = field(GTK_GRID(grid), 5, "_Probe port", gtk_entry_new());
-    gtk_widget_set_size_request(g.name, 460, -1);
+    gtk_widget_set_size_request(g.name, 386, -1);
 
+    GtkWidget* add = button("_Add", G_CALLBACK(on_add));
+    g.remove = button("_Remove", G_CALLBACK(on_remove));
+    GtkWidget* close = button("_Close", G_CALLBACK(on_close));
+    g.save = button("_Save", G_CALLBACK(on_save));
+    gtk_widget_add_css_class(g.save, "suggested-action");
+    g.details = heading("Site details");
     g.status = gtk_label_new("");
     gtk_label_set_wrap(GTK_LABEL(g.status), TRUE);
     gtk_label_set_xalign(GTK_LABEL(g.status), 0);
-    gtk_label_set_max_width_chars(GTK_LABEL(g.status), 70);
-    gtk_widget_set_size_request(g.status, -1, 40);
-    gtk_widget_set_valign(g.status, GTK_ALIGN_START);
-    gtk_widget_set_vexpand(g.status, TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(g.status), 74);
 
-    GtkWidget* close = button("_Close", G_CALLBACK(on_close));
-    g.save = button("_Save", G_CALLBACK(on_save));
-    // The button that confirms goes last on this desktop.
-    GtkWidget* form_buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_widget_set_halign(form_buttons, GTK_ALIGN_END);
-    gtk_box_append(GTK_BOX(form_buttons), close);
-    gtk_box_append(GTK_BOX(form_buttons), g.save);
+    // Keep the list and the fields on the same row so the buttons line up at any font size.
+    GtkGrid* sites = GTK_GRID(gtk_grid_new());
+    gtk_grid_set_row_spacing(sites, 12);
+    gtk_grid_set_column_spacing(sites, 22);
+    gtk_grid_attach(sites, heading("Sites"), 0, 0, 1, 1);
+    gtk_grid_attach(sites, g.details, 1, 0, 1, 1);
+    gtk_grid_attach(sites, scrolled_list(g.list, 230, -1), 0, 1, 1, 1);
+    gtk_grid_attach(sites, grid, 1, 1, 1, 1);
+    gtk_grid_attach(sites, actions(add, g.remove, GTK_ALIGN_START), 0, 2, 1, 1);
+    gtk_grid_attach(sites, actions(g.save, close, GTK_ALIGN_END), 1, 2, 1, 1);
+    gtk_grid_attach(sites, g.status, 0, 3, 2, 1);
 
-    GtkWidget* right = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
-    gtk_box_append(GTK_BOX(right), grid);
-    gtk_box_append(GTK_BOX(right), g.status);
-    gtk_box_append(GTK_BOX(right), form_buttons);
+    g.imports = gtk_button_new();
+    GtkWidget* launch = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    GtkWidget* label = gtk_label_new_with_mnemonic("Import sites from _GitHub");
+    gtk_label_set_mnemonic_widget(GTK_LABEL(label), g.imports);
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_widget_set_hexpand(label, TRUE);
+    gtk_box_append(GTK_BOX(launch), gtk_image_new_from_icon_name("folder-download-symbolic"));
+    gtk_box_append(GTK_BOX(launch), label);
+    gtk_box_append(GTK_BOX(launch), gtk_image_new_from_icon_name("go-next-symbolic"));
+    gtk_button_set_child(GTK_BUTTON(g.imports), launch);
+    g_signal_connect(g.imports, "clicked", G_CALLBACK(on_imports), nullptr);
+    gtk_widget_set_size_request(g.imports, -1, 44);
+    gtk_widget_set_margin_top(g.imports, 6);
+    gtk_grid_attach(sites, g.imports, 0, 4, 2, 1);
+    return GTK_WIDGET(sites);
+}
 
-    GtkWidget* sites = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 16);
-    gtk_box_append(GTK_BOX(sites), left);
-    gtk_box_append(GTK_BOX(sites), right);
-
-    // Sources from GitHub: a list, and the gh account and the link of the one chosen.
-    GtkWidget* heading = gtk_label_new("Sources from GitHub");
-    gtk_label_set_xalign(GTK_LABEL(heading), 0);
-    gtk_widget_add_css_class(heading, "heading");
+GtkWidget* imports_page() {
     g.sources = gtk_list_box_new();
     gtk_list_box_set_selection_mode(GTK_LIST_BOX(g.sources), GTK_SELECTION_SINGLE);
     g_signal_connect(g.sources, "row-selected", G_CALLBACK(on_source_selected), nullptr);
-    GtkWidget* source_scroll = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(source_scroll), g.sources);
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(source_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-    gtk_scrolled_window_set_has_frame(GTK_SCROLLED_WINDOW(source_scroll), TRUE);
-    gtk_widget_set_size_request(source_scroll, 250, 84);
     g.new_source = button("N_ew", G_CALLBACK(on_new_source));
     g.remove_source = button("Remo_ve", G_CALLBACK(on_remove_source));
-    GtkWidget* source_buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_box_append(GTK_BOX(source_buttons), g.new_source);
-    gtk_box_append(GTK_BOX(source_buttons), g.remove_source);
-    GtkWidget* source_left = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-    gtk_box_append(GTK_BOX(source_left), source_scroll);
-    gtk_box_append(GTK_BOX(source_left), source_buttons);
+    GtkWidget* grid = gtk_grid_new();
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 10);
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 14);
+    g.account = field(GTK_GRID(grid), 0, "gh Accoun_t:", gtk_entry_new());
+    g.link = field(GTK_GRID(grid), 1, "Raw Lin_k:", gtk_entry_new());
+    gtk_entry_set_placeholder_text(GTK_ENTRY(g.account), "GitHub username");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(g.link), "https://github.com/… or https://raw.githubusercontent.com/…");
 
-    GtkWidget* source_grid = gtk_grid_new();
-    gtk_grid_set_row_spacing(GTK_GRID(source_grid), 8);
-    gtk_grid_set_column_spacing(GTK_GRID(source_grid), 8);
-    g.account = field(GTK_GRID(source_grid), 0, "Accoun_t", gtk_entry_new());
-    g.link = field(GTK_GRID(source_grid), 1, "Lin_k", gtk_entry_new());
-    gtk_widget_set_size_request(g.link, 460, -1);
-    for (GtkWidget* entry : {g.account, g.link}) {
-        g_signal_connect(entry, "activate", G_CALLBACK(on_save_source), nullptr);
-    }
     g.source_status = gtk_label_new("");
     gtk_label_set_wrap(GTK_LABEL(g.source_status), TRUE);
-    gtk_label_set_selectable(GTK_LABEL(g.source_status), TRUE);  // so a command it suggests can be copied
+    gtk_label_set_selectable(GTK_LABEL(g.source_status), TRUE);
     gtk_label_set_xalign(GTK_LABEL(g.source_status), 0);
-    gtk_label_set_max_width_chars(GTK_LABEL(g.source_status), 70);
-    gtk_widget_set_size_request(g.source_status, -1, 50);
-    g.save_source = gtk_button_new_with_mnemonic("Save so_urce");
-    g_signal_connect(g.save_source, "clicked", G_CALLBACK(on_save_source), nullptr);
-    gtk_widget_set_halign(g.save_source, GTK_ALIGN_END);
-    GtkWidget* source_right = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
-    gtk_box_append(GTK_BOX(source_right), source_grid);
-    gtk_box_append(GTK_BOX(source_right), g.source_status);
-    gtk_box_append(GTK_BOX(source_right), g.save_source);
-    GtkWidget* source_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 16);
-    gtk_box_append(GTK_BOX(source_row), source_left);
-    gtk_box_append(GTK_BOX(source_row), source_right);
+    gtk_label_set_max_width_chars(GTK_LABEL(g.source_status), 74);
+    g.save_source = button("I_mport", G_CALLBACK(on_save_source));
+    gtk_widget_add_css_class(g.save_source, "suggested-action");
+    GtkWidget* back = button("_Close", G_CALLBACK(on_back));
+    gtk_widget_set_hexpand(g.source_status, TRUE);
+    gtk_widget_set_valign(g.save_source, GTK_ALIGN_START);
+    GtkWidget* submit = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    gtk_box_append(GTK_BOX(submit), g.source_status);
+    gtk_box_append(GTK_BOX(submit), g.save_source);
+    GtkWidget* buttons = actions(g.new_source, g.remove_source, GTK_ALIGN_FILL);
+    gtk_widget_set_hexpand(back, TRUE);
+    gtk_widget_set_halign(back, GTK_ALIGN_END);
+    gtk_box_append(GTK_BOX(buttons), back);
 
-    GtkWidget* startup_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 16);
+    GtkWidget* page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
+    gtk_box_append(GTK_BOX(page), heading("Import sites from GitHub"));
+    gtk_box_append(GTK_BOX(page), grid);
+    gtk_box_append(GTK_BOX(page), submit);
+    gtk_box_append(GTK_BOX(page), heading("Saved imports"));
+    gtk_box_append(GTK_BOX(page), scrolled_list(g.sources, -1, 92));
+    gtk_box_append(GTK_BOX(page), buttons);
+    return page;
+}
+
+void add_startup(GtkBox* root) {
+    const auto standard = pulsa::config_folder();
+    if (!standard || standard->lexically_normal() != g.editor->folder().lexically_normal()) {
+        trace("startup: hidden");
+        return;
+    }
+    GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 16);
     GtkWidget* startup = gtk_check_button_new_with_mnemonic("Start Pulsa when _I sign in");
-    GtkWidget* startup_error = gtk_label_new("");
-    gtk_label_set_wrap(GTK_LABEL(startup_error), TRUE);
-    gtk_label_set_max_width_chars(GTK_LABEL(startup_error), 60);
-    gtk_widget_add_css_class(startup_error, "error");
-    gtk_box_append(GTK_BOX(startup_row), startup);
-    gtk_box_append(GTK_BOX(startup_row), startup_error);
-    sync_startup(GTK_CHECK_BUTTON(startup), GTK_LABEL(startup_error));
-    g_signal_connect(startup, "toggled", G_CALLBACK(on_startup_toggled), startup_error);
+    GtkWidget* error = gtk_label_new("");
+    gtk_label_set_wrap(GTK_LABEL(error), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(error), 60);
+    gtk_widget_add_css_class(error, "error");
+    gtk_box_append(GTK_BOX(row), startup);
+    gtk_box_append(GTK_BOX(row), error);
+    sync_startup(GTK_CHECK_BUTTON(startup), GTK_LABEL(error));
+    g_signal_connect(startup, "toggled", G_CALLBACK(on_startup_toggled), error);
+    gtk_box_append(root, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    gtk_box_append(root, row);
+}
 
-    GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
-    gtk_widget_set_margin_top(root, 16);
+void build_window() {
+    g.window = gtk_application_window_new(g.application);
+    gtk_window_set_title(GTK_WINDOW(g.window), "Pulsa settings");
+    gtk_window_set_resizable(GTK_WINDOW(g.window), FALSE);
+    g.pages = gtk_stack_new();
+    gtk_stack_set_vhomogeneous(GTK_STACK(g.pages), FALSE);
+    gtk_stack_add_named(GTK_STACK(g.pages), sites_page(), "sites");
+    gtk_stack_add_named(GTK_STACK(g.pages), imports_page(), "github");
+
+    GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 16);
+    gtk_widget_set_margin_top(root, 18);
     gtk_widget_set_margin_bottom(root, 16);
-    gtk_widget_set_margin_start(root, 16);
-    gtk_widget_set_margin_end(root, 16);
-    gtk_box_append(GTK_BOX(root), sites);
-    gtk_box_append(GTK_BOX(root), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
-    gtk_box_append(GTK_BOX(root), heading);
-    gtk_box_append(GTK_BOX(root), source_row);
-    gtk_box_append(GTK_BOX(root), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
-    gtk_box_append(GTK_BOX(root), startup_row);
+    gtk_widget_set_margin_start(root, 20);
+    gtk_widget_set_margin_end(root, 20);
+    gtk_box_append(GTK_BOX(root), g.pages);
+    add_startup(GTK_BOX(root));
     gtk_window_set_child(GTK_WINDOW(g.window), root);
     gtk_window_set_default_widget(GTK_WINDOW(g.window), g.save);
     close_on_escape(g.window);
+    const guint timer = g_timeout_add(400, refresh_states, nullptr);
+    g_object_set_data_full(G_OBJECT(g.window), "states", GUINT_TO_POINTER(timer),
+                           [](gpointer id) { g_source_remove(GPOINTER_TO_UINT(id)); });
 }
 
 int on_command_line(GApplication*, GApplicationCommandLine* line, gpointer) {
@@ -691,6 +821,7 @@ int on_command_line(GApplication*, GApplicationCommandLine* line, gpointer) {
         }
         folder = *standard;
     }
+    gtk_window_set_default_icon_name("pulsa");
     if (!accept.empty()) {
         show_accept(*folder, accept);
         return 0;
@@ -705,7 +836,9 @@ int on_command_line(GApplication*, GApplicationCommandLine* line, gpointer) {
     build_window();
     const std::optional<std::string> problem = g.editor->load();
     fill_list();
-    load_form(std::nullopt);
+    const auto first = g.editor->entries().empty() ? std::nullopt : std::optional<std::size_t>{0};
+    select_row(first);
+    load_form(first);
     fill_sources(std::nullopt);
     load_source(std::nullopt);
     if (problem) {

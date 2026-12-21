@@ -76,9 +76,8 @@ std::vector<HeldSite> held_changes(const Config& accepted, const Config& incomin
 // Removes what the cache keeps of a source.
 void forget_source(const std::filesystem::path& folder, std::string_view name);
 
-// What a link to a file on GitHub names: https://<host>/<owner>/<repo>/blob/<ref>/<path>. A branch
-// may hold slashes, so a link can be read more than one way: each reading is a candidate, the shortest
-// ref first.
+// GitHub file pages and raw links both identify a file to read through gh. A branch may hold
+// slashes, so each reading is a candidate, the shortest ref first.
 struct GithubLink {
     std::string host;
     std::string repo;  // owner/name

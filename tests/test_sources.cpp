@@ -436,6 +436,22 @@ PULSA_TEST(a_github_link_is_read_every_way_a_branch_allows) {
                                                         "pulsa/sites.yaml"}));
     PULSA_CHECK(one && (*one)[1].ref == "main/pulsa" && (*one)[1].path == "sites.yaml");
     PULSA_CHECK(one && pulsa::default_source_name((*one)[0]) == "sites");
+    for (auto raw : {"https://raw.githubusercontent.com/example-org/knock-config/main/pulsa/sites.yaml",
+                     "https://raw.githubusercontent.com/example-org/knock-config/refs/heads/main/pulsa/sites.yaml",
+                     "https://github.com/example-org/knock-config/raw/main/pulsa/sites.yaml",
+                     "https://github.com/example-org/knock-config/raw/refs/heads/main/pulsa/sites.yaml?plain=1#L3"}) {
+        PULSA_CHECK(pulsa::parse_github_link(raw) == one);
+    }
+    PULSA_CHECK(pulsa::parse_github_link("https://raw.githubusercontent.com/o/r/refs/tags/v1/a%20b.yaml") ==
+                pulsa::parse_github_link("https://github.com/o/r/blob/v1/a%20b.yaml"));
+    auto encoded = github_source();
+    encoded.ref = "build#1";
+    encoded.path = "dir/a ?%.yaml";
+    PULSA_CHECK(pulsa::github_link(encoded) ==
+                "https://github.com/example-org/knock-config/blob/build%231/dir/a%20%3F%25.yaml");
+    PULSA_CHECK(pulsa::parse_github_link(pulsa::github_link(encoded)) ==
+                pulsa::parse_github_link("https://raw.githubusercontent.com/example-org/knock-config/"
+                                         "build%231/dir/a%20%3F%25.yaml?token=discard-query"));
 
     auto enterprise = pulsa::parse_github_link(" https://git.example.org/team/conf/blob/v1.2/a%20b.yaml?plain=1#L3 ");
     PULSA_CHECK(enterprise && enterprise->size() == 1);
@@ -445,6 +461,27 @@ PULSA_TEST(a_github_link_is_read_every_way_a_branch_allows) {
     PULSA_CHECK(!pulsa::parse_github_link("https://github.com/o/r/tree/main/dir"));
     PULSA_CHECK(!pulsa::parse_github_link("https://github.com/o/r/blob/main"));
     PULSA_CHECK(!pulsa::parse_github_link("https://github.com/o/r"));
+    PULSA_CHECK(!pulsa::parse_github_link("https://github.com/o/r/raw/refs"));
+    PULSA_CHECK(!pulsa::parse_github_link("https://raw.githubusercontent.com/o/r/refs/heads/main"));
+    PULSA_CHECK(!pulsa::parse_github_link("https://raw.githubusercontent.com/o/r/main/dir/"));
+    PULSA_CHECK(!pulsa::parse_github_link("https://raw.githubusercontent.com/o/r/main/%00.yaml"));
+    PULSA_CHECK(!pulsa::parse_github_link("https://raw.githubusercontent.com.example.org/o/r/main/sites.yaml"));
+    PULSA_CHECK(!pulsa::parse_github_link("https://git.example.org/o/r/raw/main/sites.yaml"));
+}
+
+PULSA_TEST(a_raw_link_uses_gh_without_its_query_or_fragment) {
+    Folder folder;
+    FakeGh gh{kLoggedIn};
+    pulsa::GhFetcher fetcher{gh.options};
+    auto added = pulsa::save_github_source(
+        folder.path(), {}, "example-user",
+        "https://raw.githubusercontent.com/example-org/knock-config/refs/heads/main/pulsa/sites.yaml"
+        "?token=discard-query#discard-fragment", {}, fetcher);
+    PULSA_CHECK(added && added->source.host == "github.com" && added->source.ref == "main");
+    const auto log = gh.log();
+    PULSA_CHECK(log.find("[repos/example-org/knock-config/contents/pulsa/sites.yaml?ref=main]") != std::string::npos);
+    PULSA_CHECK(!log.contains("discard-") && !log.contains("raw.githubusercontent.com"));
+    PULSA_CHECK(!read(folder.path() / "sites.yaml").contains("discard-"));
 }
 
 PULSA_TEST(a_source_added_from_a_link_is_read_before_it_is_written) {

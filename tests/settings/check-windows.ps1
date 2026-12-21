@@ -32,10 +32,15 @@ public static class SettingsCheck {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr wparam, StringBuilder lparam);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr wparam, string lparam);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
-    [DllImport("user32.dll")] public static extern int GetMenuItemCount(IntPtr menu);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetMenuStringW(IntPtr menu, uint item, StringBuilder text, int max, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr prev, string cls, string name);
 
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect bounds);
+    public static Rect Bounds(IntPtr hwnd) {
+        Rect bounds;
+        if (!GetWindowRect(hwnd, out bounds)) throw new InvalidOperationException("Missing control");
+        return bounds;
+    }
     [StructLayout(LayoutKind.Sequential)] public struct Placement {
         public int Length, Flags, ShowCmd, MinX, MinY, MaxX, MaxY;
         public Rect Normal;
@@ -92,15 +97,13 @@ public static class SettingsCheck {
         return items;
     }
 
-    public static string[] MenuItems(IntPtr menu) {
-        int count = GetMenuItemCount(menu);
-        var items = new string[Math.Max(count, 0)];
-        for (int i = 0; i < count; i++) {
-            var text = new StringBuilder(256);
-            GetMenuStringW(menu, (uint)i, text, 256, 0x400);
-            items[i] = text.Length == 0 ? "---" : text.ToString().Replace("\t", " | ");
+    public static IntPtr Button(IntPtr panel, string label) {
+        if (panel == IntPtr.Zero || !IsWindowVisible(panel)) return IntPtr.Zero;
+        IntPtr row = IntPtr.Zero;
+        while ((row = FindWindowExW(panel, row, "Button", null)) != IntPtr.Zero) {
+            if (IsWindowVisible(row) && Text(row) == label) return row;
         }
-        return items;
+        return IntPtr.Zero;
     }
 }
 '@
@@ -132,6 +135,8 @@ function Restore-WindowPlace {
 $ID = @{ List = 100; Add = 101; Remove = 102; Name = 110; Host = 111; Open = 112; Close = 113; Show = 114; Probe = 115; Status = 120; Account = 130; Link = 131; SaveSource = 132; Sources = 140; NewSource = 141; RemoveSource = 142; SourceStatus = 143; Save = 1; Cancel = 2 }
 $ID.Startup = 150
 $ID.StartupStatus = 151
+$ID.Import = 160
+$ID.Back = 161
 $script:pass = 0
 $script:fail = 0
 function Expect([string]$name, [bool]$ok, [string]$detail = '') {
@@ -149,6 +154,23 @@ function Until([scriptblock]$condition, [int]$timeoutMs = 5000) {
 function Read([string]$path) { if (Test-Path $path) { [System.IO.File]::ReadAllText($path) } else { '' } }
 
 function Ctl([int]$id) { [SettingsCheck]::GetDlgItem($script:window, $id) }
+function Test-VisibleControl([int]$id) { [SettingsCheck]::IsWindowVisible((Ctl $id)) }
+function Test-VisibleLabel([string]$text) {
+    $label = [IntPtr]::Zero
+    while (($label = [SettingsCheck]::FindWindowExW($script:window, $label, 'Static', [NullString]::Value)) -ne [IntPtr]::Zero) {
+        if ([SettingsCheck]::IsWindowVisible($label) -and [SettingsCheck]::Text($label).Replace('&', '') -ceq $text) { return $true }
+    }
+    return $false
+}
+function Get-TabOrder([int]$first) {
+    $start = Ctl $first
+    $control = $start
+    for ($i = 0; $i -lt 20; $i++) {
+        [SettingsCheck]::GetDlgCtrlID($control)
+        $control = [SettingsCheck]::GetNextDlgTabItem($script:window, $control, $false)
+        if ($control -eq $start) { break }
+    }
+}
 function Text([int]$id) { [SettingsCheck]::Text((Ctl $id)) }
 function SetText([int]$id, [string]$text) { [void][SettingsCheck]::SendMessageW((Ctl $id), 0x000C, [IntPtr]::Zero, $text) }  # WM_SETTEXT
 function Command([int]$id, [int]$code = 0) {
@@ -254,7 +276,7 @@ try {
         Expect 'a malformed shortcut stays intact' (![SettingsCheck]::IsWindowEnabled((Ctl $ID.Startup)) -and (Read $shortcut) -eq 'unrelated')
     }
     Test-StartupWindow (Join-Path $profileRoot 'custom') {
-        Expect 'a custom profile cannot configure default startup' (![SettingsCheck]::IsWindowEnabled((Ctl $ID.Startup)) -and (Text $ID.StartupStatus) -match 'default')
+        Expect 'a custom profile leaves startup alone without a folder warning' (![SettingsCheck]::IsWindowEnabled((Ctl $ID.Startup)) -and (Text $ID.StartupStatus) -eq '')
     }
 } finally {
     $env:APPDATA = $oldRoaming
@@ -291,17 +313,20 @@ try {
     Expect 'its window appears' (FindWindowOf ([uint32]$proc.Id))
     Expect 'it lists the hand-written site, marked' (((Items) -join ',') -eq 'home (pulsa.yaml)') ((Items) -join ',')
 
-    $order = @(); $control = Ctl $ID.List
-    for ($i = 0; $i -lt 18; $i++) {
-        $order += [SettingsCheck]::GetDlgCtrlID($control)
-        $control = [SettingsCheck]::GetNextDlgTabItem($script:window, $control, $false)
-        if ($control -eq (Ctl $ID.List)) { break }
-    }
-    # Remove is disabled until a site is chosen, so Tab skips it.
-    Expect 'the Tab key walks the form in reading order' (($order -join ',') -eq '100,101,110,111,112,113,114,115,1,2,140,141,130,131,132') ($order -join ',')
+    Expect 'Settings opens on Sites with the import form hidden' ((Test-VisibleLabel 'Sites') -and (Test-VisibleControl $ID.List) -and (Test-VisibleControl $ID.Import) -and !(Test-VisibleControl $ID.Account))
+    Expect 'a custom profile hides the startup preference' (!(Test-VisibleControl $ID.Startup) -and !(Test-VisibleControl $ID.StartupStatus))
+    $list = [SettingsCheck]::Bounds((Ctl $ID.List))
+    $probe = [SettingsCheck]::Bounds((Ctl $ID.Probe))
+    $add = [SettingsCheck]::Bounds((Ctl $ID.Add))
+    # Allow for the inset of the edit inside its frame, in proportion to the button height at this DPI.
+    Expect 'the list ends at the probe field' ([Math]::Abs($list.Bottom - $probe.Bottom) -le ($add.Bottom - $add.Top) / 4)
+    $tops = foreach ($button in $ID.Add, $ID.Remove, $ID.Save, $ID.Cancel) { [SettingsCheck]::Bounds((Ctl $button)).Top }
+    Expect 'Add, Remove, Save and Close share a row' (@($tops | Select-Object -Unique).Count -eq 1) ($tops -join ',')
 
-    SelectSite 'home (pulsa.yaml)'
-    Expect 'a hand-written site fills the form' ((Text $ID.Name) -eq 'home' -and (Text $ID.Host) -eq '192.0.2.20')
+    # The first site is read-only, so Tab skips both Remove and Save.
+    $order = (Get-TabOrder $ID.List) -join ','
+    Expect 'Tab stays on the visible site form' ($order -eq '100,101,110,111,112,113,114,115,2,160') $order
+    Expect 'the first hand-written site fills the form automatically' ((Text $ID.Name) -eq 'home' -and (Text $ID.Host) -eq '192.0.2.20')
     Expect 'and cannot be saved or removed here' (-not [SettingsCheck]::IsWindowEnabled((Ctl $ID.Save)) -and -not [SettingsCheck]::IsWindowEnabled((Ctl $ID.Remove)) -and (Text $ID.Status) -match 'pulsa\.yaml') (Text $ID.Status)
     $read = Text $ID.Open
     Expect 'a hidden sequence cannot be read from another process' ($read -eq '') "read $($read.Length) characters"
@@ -311,6 +336,8 @@ try {
 
     Command $ID.Add
     Expect 'Add empties the form and allows saving' ((Text $ID.Name) -eq '' -and (Text $ID.Open) -eq '' -and [SettingsCheck]::IsWindowEnabled((Ctl $ID.Save)))
+    $order = (Get-TabOrder $ID.List) -join ','
+    Expect 'Tab reaches Save for a new site' ($order -eq '100,101,110,111,112,113,114,115,1,2,160') $order
     Fill 'lab' '192.0.2.10' '47101/udp,  47102/tcp' '' '22'
     Command $ID.Save
     Expect 'a new site is saved to sites.yaml' ((Text $ID.Status) -eq 'Saved.' -and (Read $own) -match 'name: "lab"') (Text $ID.Status)
@@ -344,17 +371,30 @@ try {
     Expect 'a second copy leaves' ($second.WaitForExit(5000) -and $second.ExitCode -eq 0)
     Expect 'and one window is left' ([SettingsCheck]::WindowsOf(0, 'PulsaSettings', $true).Count -eq 1)
 
+    # A GitHub import reloads the list but must leave a pending site edit alone.
     SelectSite 'lab'
-    Expect 'Remove asks first, and No keeps the site' ((AnswerRemove ([uint32]$proc.Id) 7) -and (Read $own) -match 'name: "lab"')
-    SelectSite 'lab'
-    Expect 'Yes removes it' ((AnswerRemove ([uint32]$proc.Id) 6) -and (Until { (Read $own) -notmatch 'name: "lab"' }))
-    # Sources: each save reads the file through gh at once and says how it went.
-    Expect 'no source yet, and the fields ask for a new one' ((SourceItems).Count -eq 0 -and (Text $ID.SourceStatus) -match '^New source') (Text $ID.SourceStatus)
+    SetText $ID.Host 'draft.example.org'
+    function Test-Draft {
+        (Text $ID.Name) -eq 'lab' -and (Text $ID.Host) -eq 'draft.example.org' -and (Read $own) -notmatch 'draft\.example\.org'
+    }
+    Command $ID.Import
+    Expect 'Import switches to GitHub in the same window' ((Test-VisibleControl $ID.Account) -and (Test-VisibleControl $ID.Link) -and (Test-VisibleControl $ID.Back) -and !(Test-VisibleControl $ID.List))
+    Expect 'the import view names the account and raw link' ((Test-VisibleLabel 'Import sites from GitHub') -and (Test-VisibleLabel 'gh Account:') -and (Test-VisibleLabel 'Raw Link:'))
+    $order = (Get-TabOrder $ID.Account) -join ','
+    Expect 'Tab reaches the import action before saved imports' ($order -eq '130,131,132,140,141,161') $order
+    $accountBox = [SettingsCheck]::Bounds((Ctl $ID.Account))
+    $linkBox = [SettingsCheck]::Bounds((Ctl $ID.Link))
+    $importButton = [SettingsCheck]::Bounds((Ctl $ID.SaveSource))
+    $savedList = [SettingsCheck]::Bounds((Ctl $ID.Sources))
+    Expect 'the account, link and import action precede the saved list' ((Test-VisibleLabel 'Saved imports') -and
+        $accountBox.Bottom -lt $linkBox.Top -and $linkBox.Bottom -lt $importButton.Top -and $importButton.Bottom -lt $savedList.Top)
+    Expect 'a new import explains how to paste the GitHub link' ((SourceItems).Count -eq 0 -and (Text $ID.SourceStatus) -match "^I'll use .gh. to download the link.*Paste it exactly as shown in GitHub") (Text $ID.SourceStatus)
     SetText $ID.Account 'example-user'
     SetText $ID.Link 'https://github.com/example-org/conf'
     Command $ID.SaveSource
     Expect 'a link that names no file is refused, in words' (Until { (Text $ID.SourceStatus) -match 'does not name a file' }) (Text $ID.SourceStatus)
     Expect 'and nothing is written' ((Read $own) -notmatch 'sources:' -and (Text $ID.Account) -eq 'example-user')
+    Expect 'a failed import keeps the site draft' (Test-Draft)
     SetText $ID.Account 'example-nobody'
     SetText $ID.Link 'https://github.com/example-org/conf/blob/main/team.yaml'
     Command $ID.SaveSource
@@ -364,12 +404,25 @@ try {
     Expect 'Enter saves the source and says it connected' (Until { (Text $ID.SourceStatus) -eq 'Connected as example-user: 1 site from team.yaml.' }) (Text $ID.SourceStatus)
     Expect 'it is listed and chosen, its site is shown' (((SourceItems) -join ',') -eq 'team (as example-user)' -and ((Items) -join ',') -match 'far' -and (Read $own) -match 'account: "example-user"') (((SourceItems) -join ',') + ' / ' + ((Items) -join ','))
     Expect 'the source can be removed' ([SettingsCheck]::IsWindowEnabled((Ctl $ID.RemoveSource)))
+    Expect 'a successful import keeps the site draft' (Test-Draft)
+    SetText $ID.Link 'https://raw.githubusercontent.com/example-org/conf/refs/heads/main/updated.yaml'
+    Command $ID.SaveSource
+    Expect 'a raw link updates the same import' ((Until { (Text $ID.SourceStatus) -eq 'Connected as example-user: 1 site from updated.yaml.' }) -and (Read $own) -match 'updated\.yaml' -and ((SourceItems) -join ',') -eq 'team (as example-user)') (Text $ID.SourceStatus)
     SetText $ID.Account 'example-nobody'
     Command $ID.SaveSource
     Expect 'a change that fails says why and changes nothing' ((Until { (Text $ID.SourceStatus) -match 'example-nobody' }) -and (Read $own) -match 'account: "example-user"') (Text $ID.SourceStatus)
     Expect 'Remove source asks first, and No keeps it' ((AnswerRemove ([uint32]$proc.Id) 7 $ID.RemoveSource) -and (Read $own) -match 'name: "team"')
     Expect 'Yes removes it with its site' ((AnswerRemove ([uint32]$proc.Id) 6 $ID.RemoveSource) -and (Until { (Read $own) -notmatch 'sources:' }) -and ((Items) -join ',') -notmatch 'far')
     Expect 'and says so' ((Text $ID.SourceStatus) -eq 'Removed the source team.') (Text $ID.SourceStatus)
+    Command $ID.Back
+    Expect 'Close returns to Sites with the draft intact after removal' ((Test-VisibleControl $ID.List) -and !(Test-VisibleControl $ID.Account) -and (Test-Draft))
+    Command $ID.Import
+    Key $ID.Account 0x1B
+    Expect 'Escape returns from GitHub without closing Settings' (Until { (Test-VisibleControl $ID.List) -and !(Test-VisibleControl $ID.Account) })
+    SelectSite 'lab'
+    Expect 'Remove asks first, and No keeps the site' ((AnswerRemove ([uint32]$proc.Id) 7) -and (Read $own) -match 'name: "lab"')
+    SelectSite 'lab'
+    Expect 'Yes removes it' ((AnswerRemove ([uint32]$proc.Id) 6) -and (Until { (Read $own) -notmatch 'name: "lab"' }))
 
     Expect 'no temporary file is left' (@(Get-ChildItem $folder | Where-Object { $_.Name -notin 'pulsa.yaml', 'sites.yaml', 'cache' }).Count -eq 0) ((Get-ChildItem $folder).Name -join ',')
     Expect 'and the cache keeps nothing of the removed source' (@(Get-ChildItem (Join-Path $folder 'cache') -ErrorAction SilentlyContinue).Count -eq 0)
@@ -387,28 +440,29 @@ finally {
 
 Write-Output ''
 Write-Output '== started from the tray'
+$childPid = 0
 $trayProc = Start-Process -FilePath $tray -ArgumentList '--config-dir', "`"$folder`"" -PassThru
 try {
     $trayWindow = [IntPtr]::Zero
     [void](Until { $found = [SettingsCheck]::WindowsOf([uint32]$trayProc.Id, 'PulsaTray', $false); if ($found.Count -gt 0) { $script:trayWindow = $found[0] }; $found.Count -gt 0 })
     $trayWindow = $script:trayWindow
-    function Popup() { $found = [SettingsCheck]::WindowsOf([uint32]$trayProc.Id, '#32768', $true); if ($found.Count -gt 0) { $found[0] } else { [IntPtr]::Zero } }
-    function MenuNow() {
-        [void][SettingsCheck]::PostMessageW($trayWindow, 0x8001, [IntPtr]::Zero, [IntPtr]0x401)  # the icon's callback, NIN_KEYSELECT
-        if (-not (Until { (Popup) -ne [IntPtr]::Zero } 4000)) { return @() }
-        Start-Sleep -Milliseconds 300
-        return [SettingsCheck]::MenuItems([SettingsCheck]::SendMessageW((Popup), 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero))  # MN_GETHMENU
+    function VisiblePanel() {
+        $found = [SettingsCheck]::WindowsOf([uint32]$trayProc.Id, 'PulsaPanel', $true)
+        if ($found.Count -gt 0) { $found[0] } else { [IntPtr]::Zero }
     }
-    function MenuKeys([int[]]$keys) {
-        foreach ($key in $keys) {
-            [void][SettingsCheck]::PostMessageW((Popup), 0x0100, [IntPtr]$key, [IntPtr]::Zero)
-            [void][SettingsCheck]::PostMessageW((Popup), 0x0101, [IntPtr]$key, [IntPtr]::Zero)
-            Start-Sleep -Milliseconds 200
-        }
+    function OpenPanel() {
+        [void][SettingsCheck]::PostMessageW($trayWindow, 0x8001, [IntPtr]::Zero, [IntPtr]0x401)  # NIN_KEYSELECT
+        if (!(Until { (VisiblePanel) -ne [IntPtr]::Zero })) { throw 'the tray panel did not open' }
+        VisiblePanel
     }
-    $items = MenuNow
-    Expect 'the tray menu has a Settings entry before Reload and Quit' (($items[-3..-1] -join ',') -eq "Settings$([char]0x2026),Reload configuration,Quit") ($items -join ' / ')
-    MenuKeys @(0x26, 0x26, 0x26, 0x0D)   # Up from nothing selects Quit, then Reload, then Settings; Enter
+    function ClickPanelButton([string]$label) {
+        $button = [SettingsCheck]::Button($panel, $label)
+        if ($button -eq [IntPtr]::Zero) { throw "missing tray button: $label" }
+        [void][SettingsCheck]::SendMessageW($button, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)  # BM_CLICK
+    }
+    $panel = OpenPanel
+    ClickPanelButton 'Settings…'
+    Expect 'Settings dismisses the tray panel' (Until { (VisiblePanel) -eq [IntPtr]::Zero })
     $child = [IntPtr]::Zero
     [void](Until { $found = [SettingsCheck]::WindowsOf(0, 'PulsaSettings', $true); if ($found.Count -gt 0) { $script:child = $found[0] }; $found.Count -gt 0 })
     $script:window = $script:child
@@ -421,22 +475,24 @@ try {
     Command $ID.Add
     Fill 'later' '192.0.2.40' '47301/udp' '' ''
     Command $ID.Save
-    $menu = MenuNow
-    MenuKeys @(0x1B)
-    Expect 'the tray keeps working while the window is open, and shows no edit yet' ($menu.Count -gt 0 -and ($menu -join "`n") -notmatch 'later') ($menu -join ' / ')
+    $panel = OpenPanel
+    $seen = Until { [SettingsCheck]::Button($panel, 'later, unknown') -ne [IntPtr]::Zero } 8000
+    Expect 'the tray picks up the saved site while Settings stays open' $seen
+    [void][SettingsCheck]::PostMessageW($panel, 0x0100, [IntPtr]0x1B, [IntPtr]::Zero)  # Escape
+    Expect 'Escape dismisses the panel' (Until { (VisiblePanel) -eq [IntPtr]::Zero })
     Command $ID.Cancel
     Expect 'the window closes' (Until { [SettingsCheck]::WindowsOf(0, 'PulsaSettings', $true).Count -eq 0 })
-    $seen = $false
-    [void](Until { $m = MenuNow; MenuKeys @(0x1B); [void](Until { (Popup) -eq [IntPtr]::Zero } 2000); $script:seen = ($m -join "`n") -match 'later'; $script:seen } 8000)
-    Expect 'the tray reloads when it ends and shows the new site' $script:seen
-
-    MenuNow | Out-Null
-    MenuKeys @(0x26, 0x0D)   # Quit
+    $panel = OpenPanel
+    Expect 'the tray keeps the site after Settings closes' (Until { [SettingsCheck]::Button($panel, 'later, unknown') -ne [IntPtr]::Zero })
+    ClickPanelButton 'Quit'
     Expect 'Quit ends the tray' ($trayProc.WaitForExit(5000) -and $trayProc.ExitCode -eq 0)
 }
 finally {
     if (-not $trayProc.HasExited) { Stop-Process -Id $trayProc.Id -Force }
-    Get-Process -Name 'pulsa-settings' -ErrorAction SilentlyContinue | Stop-Process -Force
+    if ($childPid -ne 0) {
+        Get-Process -Id $childPid -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -eq (Resolve-Path $settings).Path } | Stop-Process -Force
+    }
     Remove-Item -Recurse -Force $folder -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $ghFolder -ErrorAction SilentlyContinue
     Restore-WindowPlace

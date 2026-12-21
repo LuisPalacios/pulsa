@@ -443,7 +443,7 @@ Each site and family has one state.
 | ----------- | ----------------------------------------------- | ------------------------------------------------------------------ |
 | `unknown`   | No valid probe result                           | Start, network change, resume, expiry of the estimate              |
 | `closed`    | The last probe found it unreachable             | A probe that was refused or timed out                              |
-| `checking`  | A probe is running and nothing was sent         | A command, which probes first; "Check now"; a network change       |
+| `checking`  | A probe is running and nothing was sent         | A command, startup, a reload or a network change                   |
 | `knocking`  | The sequence is going out                       | An `open` or `close` command                                       |
 | `verifying` | The sequence went out, the probe is running     | End of the sequence                                                |
 | `open`      | **A probe confirmed it**                        | A successful probe, and nothing else                               |
@@ -453,10 +453,10 @@ Each site and family has one state.
 The rules that the code and its tests must keep:
 
 - **Only a successful probe leads to `open`.** No other transition enters that state, and the type system should make the wrong one impossible to write.
-- **A site without a probe never shows as open.** It shows `sent`, with its own icon and wording.
+- **A site without a probe never shows as open.** The CLI reports `sent` after a knock. The tray switch stays neutral.
 - **`open` means "reachable from here, now".** A probe can succeed because someone else behind my NAT knocked, or because the port was never closed. That is still the fact I need before I connect.
-- **`open` is not kept on trust.** It carries the time of the confirming probe. When a site declares `open_for`, Pulsa shows the remaining time as an estimate and probes again when it runs out.
-- **A command probes first.** `open` on a site that already answers confirms it and sends nothing. A separate "Knock again" renews the allowance on purpose.
+- **A confirmation expires.** When a site declares `open_for`, Pulsa uses the confirming probe's time to schedule a new check at the estimated expiry.
+- **A command probes first.** Opening a site that already answers confirms it and sends nothing. I can renew the allowance explicitly with `pulsa open <site> --again` in the CLI.
 - **Closing is confirmed too.** `close` sends the close sequence and then expects the probe to fail.
 - **Failures say where.** `failed` names the step: resolution, send, probe refused, probe timed out. Only the last two mean that the sequence went out.
 
@@ -515,7 +515,7 @@ Reading a GitHub source takes two short `gh` processes and changes nothing globa
 
 - The child environment is built explicitly, so a stray `GH_TOKEN` in the session cannot change the identity. Prompts and the update notice are disabled.
 - The blob `sha` tells whether the file changed.
-- The last good copy is cached, so Pulsa works offline and a failed refresh never empties the menu. Cached sites say that they come from the cache.
+- Pulsa keeps the last good copy for offline use. If a refresh fails, a line in the menu names the source and explains why Pulsa is using the saved copy.
 - Pulsa refreshes at start and on request. It does not poll.
 - Each failure has its own message: `gh` missing, too old, account not logged in, no access to the repository, file too large, invalid file.
 
@@ -526,13 +526,15 @@ Reading a GitHub source takes two short `gh` processes and changes nothing globa
 - The first reading of a source is trusted, and so is a site that a later reading adds; a removed site goes. Only a change to the host, the open or close sequence or the probe of a known site holds the whole new copy until I accept it. I decided this on 2026-12-20: whoever adds a source already trusts it.
 - A rename does not slip past that. A new site that keeps the host, the open sequence or the close sequence of a site gone in the same reading is that site renamed, and it is held under its old name, with `name` among the fields that changed. A site that shares none of them with the one that went is new. This closes the obvious path, a rename that also moves the host, and leaves one open on purpose: a rename that changes the host and both sequences at once looks like a new site, and its new name is what I would have to click.
 - A full refresh removes from the cache what belongs to a source that `pulsa.yaml` no longer names, as after a rename of the source. A refresh of one source never cleans.
-- `pulsa source list`, `pulsa source refresh [<name>]` and `pulsa source accept <name>` cover the CLI, and `open` refuses a held site with the command to run. The tray reads the sources on a thread of its own at start and on "Reload configuration", marks a held site "changed upstream" with no Open, a cached one ", cached", and offers "Accept changes from <source>…". The question names the sites and the fields that changed, never a value. On Windows it is a message box, on macOS an alert; on Linux the tray has no toolkit, so it starts `pulsa-settings --accept <source>`, which asks in a window of its own.
+- I use `pulsa source list`, `pulsa source refresh [<name>]` and `pulsa source accept <name>` in the CLI. The tray refreshes GitHub sources in the background at startup, when Settings closes and when the configured GitHub sources change. A cache write alone never requests another download.
+- A held site has a disabled switch. “Accept changes from <source>…” asks for confirmation and lists only site names and changed fields. Windows uses a message box, macOS an alert and Linux a separate `pulsa-settings --accept <source>` window.
 - The settings window lists a source's sites read-only, labelled with the source.
 - A source of type `file` is read where it is, relative to the configuration folder, and cannot name sources either.
-- **Adding a source takes an account and a link.** A person who should get the sites needs only their `gh` account and the link to the file as GitHub shows it, `https://<host>/<owner>/<repo>/blob/<ref>/<path>`. Pulsa derives the host, the repository, the ref and the path, names the source after the file, and writes it to `sites.yaml`, so `pulsa.yaml` stays hand-written. A branch may hold slashes, so a link can be read more than one way: `pulsa source add <account> <link>` reads the file through `gh` before it writes anything, trying each reading while GitHub answers "not found", so a wrong link or an account without access changes nothing. `pulsa source edit <name> --account <account> --link <link>` changes one the same way: the new file is read first, and on success it replaces the cache, trusted as an added source is. `pulsa source remove <name>` removes a source with its cache. A source written by hand in `pulsa.yaml` is changed and removed there.
-- **The settings window works with sources.** A section "Sources from GitHub" lists every source, those of `pulsa.yaml` marked and read-only, and shows how each one stands: read with its number of sites and the time, not read yet, or why its last reading failed. Choosing one fills the Account and Link fields. Save source, or Enter in either field, reads the file through `gh` on a thread of its own while the window keeps answering and the line says "Checking with gh…"; then it says "Connected as <account>: 3 sites from <file>." or why not, and the site list shows the new sites at once. New empties the fields, and Remove asks first and takes the source away with its cache. On Windows the thread posts a window message back, on macOS it is a dispatch queue, on Linux `g_idle_add`.
+- **Adding a source takes an account and a link.** I accept a file page at `https://<host>/<owner>/<repo>/blob/<ref>/<path>`. For GitHub.com I also accept `https://raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>` and the repository's `/raw/` form, including `refs/heads/` and `refs/tags/`. I discard the query and fragment and use the repository coordinates with `gh`. I store the source in `sites.yaml` and show a file page when I reopen it.
+- A branch may contain slashes. `pulsa source add <account> <link>` tries each reading while GitHub answers "not found" and saves the source only after a successful read. `pulsa source edit <name> --account <account> --link <link>` replaces the source and its cache the same way. `pulsa source remove <name>` removes both. A source written by hand in `pulsa.yaml` stays read-only.
+- **Import sites from GitHub** opens a separate view in Settings. The account and link fields and the import action come first. **Import** or Enter in **gh Account** or **Raw Link** reads the file in the background. The window shows the result and updates the list of sites. Below the form, **Saved imports** lets me select a source to check its status, update it or remove it after confirmation. **New** clears the fields. **Close** or Escape returns to my site draft.
 - **Failures read in plain words.** Each failure of `gh` has a short reason for a menu line, such as "gh is not signed in as <account>", and a full one for the settings window and the CLI that says what to do: the `gh auth login` command for the host and the account, the file and the repository the account cannot open, where to install `gh`. The tray shows "Source <name>: <short reason>. See Settings." and never cuts a line.
-- **The tray follows the folder.** A thread of the tray looks at the size and the time of `pulsa.yaml`, `sites.yaml` and the files of `cache/` every two seconds and reloads when one changes, so an edit made in the settings window or by hand shows without closing the window. The reloads of the interface, of the sources and of this thread run one at a time.
+- **The tray follows the folder.** Every two seconds it checks the size and modification time of `pulsa.yaml`, `sites.yaml`, each local file source and the files in `cache/`. Edits appear while Settings stays open. The interface, the source reader and this watcher take turns reloading the configuration.
 
 **Observed** on 2026-12-20, with a stand-in for `gh` built with the tests (`tests/fake_gh.cpp`): the token reaches the API call in its environment and never in its arguments, and a stray `GH_TOKEN`, `GITHUB_TOKEN` or other variable of the session does not reach it. Allowing them makes the test fail, which proves the check. A held change blocks `open` in the CLI and in the tray until it is accepted.
 
@@ -639,14 +641,17 @@ The order I propose: the write path and the CLI commands in phase 1, where they 
 
 **The product's settings window, phase 2.** `pulsa-settings` is built on `pulsa-settings-model`, a shared part with no UI code: the list, the form as text, and an editor that checks a site with `build_site` and writes through `add_site`, `replace_site` and `remove_site`. The rules that check a site are written once, in the core, and the three windows take the core's message. The form, the list and the three windows follow the prototypes; the throwaway file is gone. **Proposal:**
 
+- **Sites** lists each site with a dot on the right. Green means verified open, muted red means closed, light turquoise means busy and grey means unknown. The list ends beside the bottom of **Probe port**. Add and Remove align with Save and Close.
+- I share the tray's current state with Settings through a local memory mapping for the configuration folder. Each row pairs a fingerprint of the site definition with its state. Settings samples it every 400 ms and leaves a row grey if the tray is absent or the entry has changed. It sends no probes or knocks and writes no status file.
+- I used [Windows named shared memory](https://learn.microsoft.com/en-us/windows/win32/memory/creating-named-shared-memory), [Apple's shm_open](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/shm_open.2.html) and [Linux shm_open](https://man7.org/linux/man-pages/man3/shm_open.3.html), read on 2026-12-21.
 - The form holds the name, the host, the open and the close sequence, and the probe port. An edit keeps every field the form does not show, such as the delay or the time a site stays open. A step is written as `7000/udp`, with spaces or commas between steps.
 - A site of `pulsa.yaml` is listed with the file's name after it, and the form shows it read-only, with a line that says where to change it.
 - A refusal names the field and the step in the form's words, such as "Open sequence, step 2", and puts the focus on that field. It never repeats a value.
 - The sequences stay hidden until "Show the sequences" is ticked, and are hidden again when another site is chosen or one is saved.
-- The tray's menu gets "Settings…" before "Reload configuration". The tray starts the program from its own folder, beside it, with `--config-dir` set to its folder, and reloads when it ends. On macOS and Linux `SIGUSR1` does what the entry does.
+- The tray menu ends with “Settings…” and “Quit”. The tray starts Settings on the same configuration folder and reloads when it ends. On macOS and Linux `SIGUSR1` opens Settings too.
 - The window opens where it was last closed, at the size its form needs. On Windows its position is a value of `HKCU\Software\Pulsa`, and Windows brings it back on screen when that place is on no monitor any more. On macOS AppKit keeps its frame in the program's defaults, under the window's name. On Linux the desktop places it: GTK 4 removed the calls that move a window, `gtk_window_move()` among them, as X11-specific, and gives no replacement (GTK 4 migration guide, section "Adapt to GtkWindow API changes", <https://docs.gtk.org/gtk4/migrating-3to4.html>, read on 2026-12-20). The position is not part of the configuration and never goes into its files.
 - The program keeps no log. On macOS and Linux `--trace FILE` writes the list, the status line and the window's state for the scripted checks; it holds names and status lines and never a value of the form.
-- **Start Pulsa when I sign in** controls the current user's tray at the next desktop login. I read the login entry when Settings opens and apply a change immediately. The checkbox stays independent of unsaved edits and YAML. I disable it for a custom configuration folder so it cannot start the wrong profile.
+- **Start Pulsa when I sign in** controls the current user's tray at the next desktop login. I read the login entry when Settings opens and apply a change immediately. The checkbox stays independent of unsaved edits and YAML. I hide it for a custom configuration folder so it cannot start the wrong profile.
 - I use the installer's Windows Startup shortcut, macOS LaunchAgent or Linux XDG autostart entry. I check the target or ownership before removal. On macOS and Linux I also update the installer receipt when present. I keep an unrelated file and report the conflict. A desktop policy can still prevent startup.
 
 I checked [Windows shell links](https://learn.microsoft.com/en-us/windows/win32/shell/links), [Apple's user agents](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html), [XDG autostart](https://specifications.freedesktop.org/autostart/latest/) and [desktop command quoting](https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html) on 2026-12-21.
@@ -677,27 +682,39 @@ Sources: section 1.7, `https://doc.qt.io/qt-6/qsystemtrayicon.html`, `https://ww
 
 ### 4.2 Proposal and prototype
 
-**Decided: native thin backends behind one small C++ interface** (decision 3). The interface takes an icon state, a tooltip and a plain menu model (identifier, label, checked, enabled, separator, submenu), and reports the identifier of the entry that was clicked. The core never sees a UI type.
+**Native thin backends behind one small C++ interface** (decision 3). The interface takes an icon state, a tooltip and a flat list of menu items. Each item has an identifier, a label, a switch state, a progress label and flags for availability and separators. The backend returns the identifier chosen. The core never sees a UI type.
 
-- **Windows.** `Shell_NotifyIcon` version 4, a hidden top-level window, the icon added again on `TaskbarCreated`, and the foreground-window sequence around the menu. The icon is identified by window and identifier, not by GUID, until there is a signed installer with a fixed path.
-- **macOS.** `NSStatusItem` with a template image, `LSUIElement`, and the menu rebuilt in `menuNeedsUpdate:`.
-- **Linux.** StatusNotifierItem and dbusmenu spoken directly, with the `org.kde.*` names and registration repeated when the watcher restarts. The D-Bus library is open: sd-bus shares one poll loop with the netlink socket, GDBus is the alternative.
-- **One interaction everywhere.** Any click opens the menu, and open and close are menu entries. That is the only behaviour common to Windows, macOS, Plasma and the GNOME extension.
+- **Windows.** `Shell_NotifyIcon` version 4, a hidden top-level window, the icon added again on `TaskbarCreated`, and a popup panel with owner-drawn buttons. The icon is identified by window and identifier, not by GUID, until there is a signed installer with a fixed path.
+- **macOS.** Pulsa uses an `NSStatusItem` with a colour image and `LSUIElement`. A transient `NSPopover` anchored to the status item holds the site buttons.
+- **Linux.** Pulsa speaks StatusNotifierItem and dbusmenu directly through sd-bus, with the `org.kde.*` names and registration repeated when the watcher restarts.
+- **One interaction everywhere.** The menu title and tooltip both read “Pulsa”. Each site has one switch. Clicking anywhere on its row requests the action shown. The controller rejects an action that no longer matches an enabled row.
 - **The tray is optional on Linux.** Where no host exists, Pulsa says so and stays usable from the CLI.
 - **Fallback.** If the Linux prototype fails its checks, the Linux backend alone moves to Qt, linked dynamically against the system's Qt.
 
-The menu, as a sketch:
+A typical menu has three sites and two commands.
 
 ```text
-Pulsa: 1 open, 1 closed, 1 unknown
---------------------------------------
-home-ssh    open, about 7 h left     >  Close | Knock again | Check now
-lab-vpn     closed                   >  Open | Check now
-office      unknown                  >  Open | Check now
---------------------------------------
-Reload configuration
+Pulsa
+-----------------
+home-ssh    [  ●]
+lab-vpn     [●  ]
+office      [ – ]
+-----------------
+Settings…
 Quit
 ```
+
+An off or unconfirmed switch requests Open. An on switch requests Close if the site has a close sequence. After a failed attempt or an unverified send the switch stays neutral. A pending source change disables the affected switches until review.
+
+On Windows and macOS I keep the panel open across clicks and update the row in place. A closed site has a muted red switch and an open site has a green one. A busy switch turns turquoise, moves and rejects further clicks. The row shows “Connecting…” or “Disconnecting…” as soon as the service accepts the command, even when another site is busy. A probe on its own shows “Checking…”. Escape or a click outside dismisses the panel.
+
+On Linux I send the progress label and a checkmark with state 0, 1 or −1 for off, on or indeterminate. The desktop controls how the switch looks and when the menu closes.
+
+I used [Windows button styles](https://learn.microsoft.com/en-us/windows/win32/controls/button-styles), [WM_DRAWITEM](https://learn.microsoft.com/en-us/windows/win32/controls/wm-drawitem), [AppKit transient popovers](https://developer.apple.com/documentation/appkit/nspopover/behavior-swift.enum/transient) and [dbusmenu XML at 57befc9](https://cgit.arctica-project.org/libdbusmenu/tree/libdbusmenu-glib/dbus-menu.xml?id=57befc99feb45329551f956beeb594df3b541835#n513), read on 2026-12-21.
+
+**The application icon.** I chose the enclosing P (01P) with its centre at 100%. In the 128-unit [SVG](../src/tray/linux/pulsa.svg), the turquoise disc has a radius of 20 and a 90° opening facing right. Both Windows executables with a window or tray embed `pulsa.ico`. The two macOS bundles include `pulsa.icns`. The Linux desktop entry uses the SVG.
+
+**The tray icon.** The three backends share `src/tray/icon.cpp`. The P stays white against a navy background. While any site is busy the turquoise disc opens and closes over eight frames at 100 ms per frame. The timer stops when work ends. A green dot requires at least one confirmed open site. A red ring requires every site to be closed. A grey dash covers the remaining cases, including an empty configuration.
 
 **The three prototypes are built.** The brief asks for the tray technology to be decided with a prototype on the three systems. Each one exists, in a `prototypes/` folder apart from product code, and passes its scripted checks. Only the Linux one has been under a person's hands, on GNOME, and Plasma has not been tried. The decision stands only when each passes this list, and the tables below say how far each got:
 
@@ -722,16 +739,14 @@ Quit
 
 The checks that need a person at the machine are not done: a real click, a click elsewhere, Win+B, an Explorer restart, a real change of scale, real network changes, a resume from sleep, Windows 10 and a standard account. The prototype's `README.md` lists them. Nothing in the run argues against the proposal for Windows.
 
-**The product's tray, phase 2.** The shared part lives in `src/tray/` as `pulsa-tray-model`, with no UI code: `build_view` turns a snapshot of the core into the icon state, the tooltip and the menu, and `TrayController` owns the configuration folder, the core's `Service` and the network monitor, whose changes it hands to the `Service`. The Windows backend, `pulsa-tray`, is the prototype's Win32 layer over that model, with a manifest that asks for no elevation and for per-monitor scaling. **Proposal:**
+**The product's tray, phase 2.** In `pulsa-tray-model`, `build_view` turns a snapshot into the icon state, tooltip and menu. `TrayController` owns the configuration folder, the core's `Service` and the network monitor.
 
-- The tray checks every site when it starts and when it reloads the configuration: a probe, never a knock.
-- An open site shows the time its estimate leaves, as "about 7 h left", and the menu reads it again each time it opens.
-- A site that failed or was only sent keeps the icon at unknown: only a confirmation turns it to open.
-- A configuration error shows on its own line of the menu and in the tooltip, and the sites read before it stay.
+- The tray probes every site at startup and when Settings closes. A file change triggers checks only for new or changed sites. These checks never knock.
+- A configuration error gets its own menu line. The tray keeps the sites from the previous successful load.
 
 **Observed** on 2026-12-19, on Windows 11 build 26300, with `tests/tray/check-windows.ps1` and two sites on loopback: the icon reached Explorer; a second copy left at once; the check at start showed the listening site open and the other closed; the keyboard chose "Open" on the closed one, which ended failed, never open; "Reload configuration" showed a site added meanwhile; a simulated `TaskbarCreated` kept the icon; "Quit" ended the program and took the icon away. The manual checks of the prototype still apply to the product, and the settings window is not wired yet.
 
-The macOS backend is the prototype's AppKit layer over the same model: `pulsa-tray.app`, a bundle with `LSUIElement`, signed ad hoc after the build, with a template image and the menu rebuilt both when a view arrives and in `menuNeedsUpdate:`. The prototype's command channel does not enter the product. **Proposal:** `SIGHUP` reloads the configuration and `SIGTERM` quits, as their menu entries do, and `--trace FILE` writes the menu as it was built, for scripted checks.
+The macOS backend runs as `pulsa-tray.app`, with an ad hoc signature and a full-colour image at 18 and 36 pixels. `SIGHUP` reloads the configuration, `SIGTERM` quits and `--trace FILE` records the menu for scripted checks.
 
 **Observed** on 2026-12-19, on macOS 27.2 on Apple silicon, with `tests/tray/check-macos.sh` and two sites on loopback, started over ssh through LaunchServices: the program ran as the user and the system listed it as a UI element; the icon was a template image; the check at start showed one site open and one closed; `SIGHUP` showed a site added meanwhile; `SIGTERM` removed the item and ended the program; the Main Thread Checker was loaded and reported nothing. A menu entry chosen through AppKit was not exercised: the controller's tests cover what it does, and a person must click it.
 
@@ -1113,7 +1128,8 @@ irm https://raw.githubusercontent.com/LuisPalacios/pulsa/main/scripts/install.ps
   - macOS: `/Applications/` when the user can write there, and `~/Applications/` otherwise.
   - Linux: `~/.local/bin/`, with a desktop entry in `~/.local/share/applications/`. When GTK 4 is missing, the Linux script says that the settings program needs it and installs no package itself.
 - **Unsigned builds** (decision 8). Once the signature has passed, the script removes the download mark: the quarantine attribute on macOS, the mark of the web on Windows. A user who downloads a zip by hand allows the application as the README explains.
-- **Options:** `--version <tag>` for a release other than the latest, `--autostart` to start the tray at login (off by default), and `--uninstall`.
+- **First install.** I enable tray startup at login when there is no installation. I use the managed installation directory on Windows and the installer receipt on macOS and Linux. A missing login entry on an existing installation stays absent. A full uninstall removes the installation record.
+- **Options.** I use `--version <tag>` for a release other than the latest, `--autostart` to explicitly enable startup again and `--uninstall` to remove Pulsa.
 - **Updates on demand.** I run the install command again. I verify the download and stage the replacement before asking a running tray to quit. I leave an identical installation running and preserve the login preference. If Settings is open I ask the user to finish editing before replacing the program. I restart the tray only if it was running. Pulsa itself makes no update requests.
 
 On Windows I check the [process](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-process) and [window owner](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid) before asking the tray to quit with [WM_CLOSE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-close). On Linux I check the [executable](https://man7.org/linux/man-pages/man5/proc_pid_exe.5.html) before sending [SIGTERM](https://man7.org/linux/man-pages/man7/signal.7.html). On macOS I tested the executable path reported by `ps` with a temporary process. I checked these sources and the process lookup on 2026-12-21.

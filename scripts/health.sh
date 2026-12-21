@@ -203,7 +203,7 @@ run_cpp() {
         || { tail -n 30 "$tmp/cpp-configure.full"; return 1; }
     cmake --build "$dir" --config Release >"$tmp/cpp-build.full" 2>&1 \
         || { grep -E -m 30 'error|warning' "$tmp/cpp-build.full" || tail -n 30 "$tmp/cpp-build.full"; return 1; }
-    ctest --test-dir "$dir" -C Release --output-on-failure >"$tmp/cpp-test.full" 2>&1 \
+    ctest --test-dir "$dir" -C Release --no-tests=error --output-on-failure >"$tmp/cpp-test.full" 2>&1 \
         || { tail -n 40 "$tmp/cpp-test.full"; return 1; }
 }
 

@@ -10,6 +10,7 @@ add_library(pulsa-core STATIC
   paths.cpp
   process.cpp
   service.cpp
+  site_state.cpp
   sources.cpp
   store.cpp
   yaml_scan.cpp

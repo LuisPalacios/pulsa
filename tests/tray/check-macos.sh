@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Scripted checks of pulsa-tray on macOS. It starts the real bundle through LaunchServices on a
 # throwaway configuration folder whose sites point at loopback, and reads the result from outside:
-# the process, the system's list of applications, the menu as the program traces it after building
+# the process, the system's list of applications, the panel as the program traces it after building
 # it, and the standard error stream, where the Main Thread Checker writes.
 #
-# It needs a graphical session, so the gate does not run it. The menu never opens on the screen.
-# A real click, a menu entry chosen by hand, dark mode and real network changes stay manual.
+# It needs a graphical session, so the gate does not run it. The panel never opens on the screen.
+# A real click, the panel staying open, Escape, dark mode and real network changes stay manual.
 #
 # Usage: tests/tray/check-macos.sh [BUILD_DIR]   (default: build/health)
 set -u
@@ -82,27 +82,42 @@ if [ -f "$checker" ]; then
   vmmap "${pid:-0}" 2>/dev/null | grep -q libMainThreadChecker
   expect 'runs under the Main Thread Checker' $?
 fi
-grep -q 'template=1' "$trace"
-expect 'the icon is a template image' $?
+trace_has '^icon: open template=0 pixels=(18,36|36,18) animated=0$'
+expect 'the settled icon keeps its colours at both scales and stops animating' $?
+trace_has '^menu: (listening|silent) \[busy disabled\] Checking…$'
+expect 'a probe disables its switch and explains the pending check' $?
 
-trace_has '^menu: Pulsa: 1 open, 1 closed, 0 unknown$'
-expect 'the check at start gives one open and one closed' $?
-grep -q '^menu: listening: open > Knock again, Check now$' "$trace"
-expect 'the listening site is open, with no Close without a close sequence' $?
-grep -q '^menu: silent: closed > Open, Check now$' "$trace"
-expect 'the other site is closed and offers Open' $?
-block="$(awk '/^menu-end/{last=buf; buf=""; next} {buf=buf $0 "\n"} END{printf "%s", last}' "$trace")"
-tail_two="$(printf '%s' "$block" | grep '^menu: ' | tail -2 | tr '\n' '|')"
-last_two=1
-[ "$tail_two" = 'menu: Reload configuration|menu: Quit|' ] && last_two=0
-expect 'Reload and Quit close the menu' "$last_two" "$tail_two"
+trace_has '^menu: listening \[on disabled\]$'
+expect 'the switch is on and disabled without a close sequence' $?
+trace_has '^menu: silent \[off enabled\]$'
+expect 'the closed site has an active off switch' $?
+expected='Pulsa|---|listening [on disabled]|silent [off enabled]|---|Settings…|Quit|'
+flat=1
+for _ in $(seq 1 50); do
+  rows="$(awk '/^menu-end/{last=buf; buf=""} /^menu: /{buf=buf substr($0,7) "|"} END{print last}' "$trace")"
+  if [ "$rows" = "$expected" ]; then flat=0; break; fi
+  sleep 0.1
+done
+expect 'plain title, two switches and only Settings and Quit' "$flat" "$rows"
+trace_has '^panel: fits$'
+expect 'the short list fits without scrolling' $?
 
-"$cli" --config-dir "$folder" site add later --host 127.0.0.1 --open 47003/udp --probe-port "$closed_port" >/dev/null
-kill -HUP "${pid:-0}"
-trace_has '^menu: later: closed > Open, Check now$'
+"$cli" --config-dir "$folder" site add later --host 127.0.0.1 --open 47003/udp --close 47004/udp --probe-port "$open_port" >/dev/null
+kill -HUP "${pid:?Missing tray process}"
+trace_has '^configuration: reloaded$'
+expect 'SIGHUP requests a full reload' $?
+trace_has '^menu: later \[on enabled\]$'
 expect 'SIGHUP reloads and shows a site added meanwhile' $?
 
-kill -TERM "${pid:-0}"
+for i in $(seq 1 16); do
+  "$cli" --config-dir "$folder" site add "extra-$i" --host 127.0.0.1 --open 47005/udp >/dev/null || exit 1
+done
+trace_has '^menu: extra-16 \[neutral enabled\]$'
+expect 'the last added site appears without a manual reload' $?
+trace_has '^panel: scrollable$'
+expect 'a long site list gets a scrollable panel' $?
+
+kill -TERM "$pid"
 trace_has '^stop: item removed$' 50
 expect 'SIGTERM removes the item' $?
 gone=1

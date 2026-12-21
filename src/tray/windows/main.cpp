@@ -2,7 +2,7 @@
 //
 // - Shell_NotifyIcon version 4 on a hidden top-level window, identified by window and identifier.
 // - The icon is added again when Explorer broadcasts TaskbarCreated.
-// - Any click, or the keyboard, opens the menu, rebuilt from the controller's view each time.
+// - The panel stays open across site actions and follows the controller while visible.
 // - The controller calls the presenter on the core's thread: it stores the view and posts a message,
 //   and the window applies it on the UI thread.
 // - "Settings" starts pulsa-settings.exe from the tray's own folder and reloads the configuration
@@ -21,10 +21,12 @@
 #endif
 #include <windows.h>
 
+#include "panel.hpp"
 #include <shellapi.h>
 #include <shellscalingapi.h>
 #include <windowsx.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -38,10 +40,12 @@
 namespace {
 
 using pulsa::tray::IconState;
+namespace ui = pulsa::tray::windows;
 
 constexpr wchar_t kClassName[] = L"PulsaTray";
 constexpr wchar_t kMutexName[] = L"Local\\PulsaTray";
 constexpr UINT kIconId = 1;
+constexpr UINT_PTR kAnimationTimer = 1;
 constexpr UINT kMsgTray = WM_APP + 1;  // the icon's callback message
 constexpr UINT kMsgView = WM_APP + 2;  // the controller has a new view
 constexpr UINT kMsgSettingsEnded = WM_APP + 3;
@@ -49,10 +53,10 @@ constexpr UINT kMsgSettingsEnded = WM_APP + 3;
 struct App {
     HWND hwnd = nullptr;
     UINT taskbar_created = 0;
-    std::array<HICON, 4> icons{};
+    std::array<std::array<HICON, pulsa::tray::kIconFrames>, 4> icons{};
+    unsigned frame = 0;
     int icon_size = 0;
     bool icon_added = false;
-    bool menu_open = false;
     IconState shown_icon = IconState::unknown;
     std::wstring shown_tip = L"Pulsa";
 
@@ -79,84 +83,9 @@ std::wstring widen(std::string_view text) {
     return out;
 }
 
-// A menu shows "&" as an underline under the next letter; a label shows it as it is.
-std::wstring menu_text(std::string_view text) {
-    std::wstring out;
-    for (wchar_t c : widen(text)) {
-        out += c;
-        if (c == L'&') {
-            out += L'&';
-        }
-    }
-    return out;
-}
-
 // --- icons, drawn at the size the taskbar asks for ---------------------------------
 
-struct Rgb {
-    std::uint8_t r, g, b;
-};
-
-Rgb icon_colour(IconState state) {
-    switch (state) {
-        case IconState::unknown:
-            return {0x8C, 0x8C, 0x8C};
-        case IconState::closed:
-            return {0xD9, 0x4F, 0x45};
-        case IconState::busy:
-            return {0xE8, 0xA3, 0x17};
-        case IconState::open:
-            return {0x2E, 0xB6, 0x5C};
-    }
-    return {0, 0, 0};
-}
-
-// Each state has its own shape, so colour is never the only signal.
-bool inside_shape(IconState state, double x, double y) {
-    double dx = x - 0.5;
-    double dy = y - 0.5;
-    double r2 = dx * dx + dy * dy;
-    auto within = [r2](double radius) { return r2 <= radius * radius; };
-    switch (state) {
-        case IconState::open:
-            return within(0.44);
-        case IconState::closed:
-            return within(0.44) && !within(0.27);
-        case IconState::busy:
-            return within(0.44) && !(dx > 0 && dy < 0);
-        case IconState::unknown:
-            return (within(0.44) && !within(0.32)) || within(0.13);
-    }
-    return false;
-}
-
-// Premultiplied BGRA, top-down, with 4x4 samples per pixel.
-std::vector<std::uint32_t> render_pixels(IconState state, int size) {
-    constexpr int samples = 4;
-    Rgb colour = icon_colour(state);
-    std::vector<std::uint32_t> pixels(static_cast<std::size_t>(size) * static_cast<std::size_t>(size));
-    for (int py = 0; py < size; ++py) {
-        for (int px = 0; px < size; ++px) {
-            int hits = 0;
-            for (int sy = 0; sy < samples; ++sy) {
-                for (int sx = 0; sx < samples; ++sx) {
-                    double x = (px + (sx + 0.5) / samples) / size;
-                    double y = (py + (sy + 0.5) / samples) / size;
-                    hits += inside_shape(state, x, y) ? 1 : 0;
-                }
-            }
-            auto alpha = static_cast<std::uint32_t>(hits * 255 / (samples * samples));
-            std::uint32_t red = colour.r * alpha / 255;
-            std::uint32_t green = colour.g * alpha / 255;
-            std::uint32_t blue = colour.b * alpha / 255;
-            pixels[static_cast<std::size_t>(py) * static_cast<std::size_t>(size) + static_cast<std::size_t>(px)] =
-                (alpha << 24) | (red << 16) | (green << 8) | blue;
-        }
-    }
-    return pixels;
-}
-
-HICON make_icon(IconState state, int size) {
+HICON make_icon(IconState state, int size, unsigned frame) {
     BITMAPV5HEADER header{};
     header.bV5Size = sizeof(header);
     header.bV5Width = size;
@@ -176,8 +105,18 @@ HICON make_icon(IconState state, int size) {
     if (colour == nullptr || bits == nullptr) {
         return nullptr;
     }
-    std::vector<std::uint32_t> pixels = render_pixels(state, size);
-    std::ranges::copy(pixels, static_cast<std::uint32_t*>(bits));
+    // The shared renderer supplies straight ARGB. Windows uses premultiplied BGRA.
+    const auto pixels = pulsa::tray::render_argb(state, size, frame);
+    auto* out = static_cast<std::uint8_t*>(bits);
+    for (std::size_t i = 0; i < pixels.size(); i += 4) {
+        auto premultiply = [alpha = pixels[i]](unsigned channel) {
+            return static_cast<std::uint8_t>((channel * alpha + 127) / 255);
+        };
+        out[i] = premultiply(pixels[i + 3]);
+        out[i + 1] = premultiply(pixels[i + 2]);
+        out[i + 2] = premultiply(pixels[i + 1]);
+        out[i + 3] = pixels[i];
+    }
 
     HBITMAP mask = CreateBitmap(size, size, 1, 1, nullptr);
     ICONINFO info{};
@@ -191,18 +130,24 @@ HICON make_icon(IconState state, int size) {
 }
 
 void destroy_icons() {
-    for (HICON& icon : g.icons) {
-        if (icon != nullptr) {
-            DestroyIcon(icon);
+    for (auto& frames : g.icons) {
+        for (HICON& icon : frames) {
+            if (icon != nullptr) {
+                DestroyIcon(icon);
+                icon = nullptr;
+            }
         }
-        icon = nullptr;
     }
 }
 
 void rebuild_icons(int size) {
     destroy_icons();
     for (std::size_t i = 0; i < g.icons.size(); ++i) {
-        g.icons[i] = make_icon(static_cast<IconState>(i), size);
+        const auto state = static_cast<IconState>(i);
+        const auto count = state == IconState::busy ? pulsa::tray::kIconFrames : 1U;
+        for (unsigned frame = 0; frame < count; ++frame) {
+            g.icons[i][frame] = make_icon(state, size, frame);
+        }
     }
     g.icon_size = size;
 }
@@ -216,7 +161,7 @@ NOTIFYICONDATAW icon_data(UINT flags) {
     data.uID = kIconId;
     data.uFlags = flags;
     data.uCallbackMessage = kMsgTray;
-    data.hIcon = g.icons[static_cast<std::size_t>(g.shown_icon)];
+    data.hIcon = g.icons[static_cast<std::size_t>(g.shown_icon)][g.frame];
     lstrcpynW(data.szTip, g.shown_tip.c_str(), ARRAYSIZE(data.szTip));
     return data;
 }
@@ -229,18 +174,16 @@ bool icon_rect(RECT& rect) {
     return SUCCEEDED(Shell_NotifyIconGetRect(&id, &rect));
 }
 
+UINT monitor_dpi(HMONITOR monitor) {
+    UINT x = 0;
+    UINT y = 0;
+    return SUCCEEDED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &x, &y)) ? x : GetDpiForSystem();
+}
+
 // The small-icon size of the monitor that holds the icon: 16 at 100 %, 24 at 150 %, 32 at 200 %.
 int wanted_icon_size() {
-    UINT dpi = GetDpiForSystem();
     RECT rect{};
-    if (icon_rect(rect)) {
-        UINT dpi_x = 0;
-        UINT dpi_y = 0;
-        HMONITOR monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTOPRIMARY);
-        if (SUCCEEDED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpi_x, &dpi_y))) {
-            dpi = dpi_x;
-        }
-    }
+    UINT dpi = icon_rect(rect) ? monitor_dpi(MonitorFromRect(&rect, MONITOR_DEFAULTTOPRIMARY)) : GetDpiForSystem();
     return GetSystemMetricsForDpi(SM_CXSMICON, dpi);
 }
 
@@ -275,7 +218,16 @@ void add_icon() {
 }
 
 void apply(const pulsa::tray::View& view) {
-    g.shown_icon = view.icon;
+    if (g.shown_icon != view.icon) {
+        if (view.icon == IconState::busy) {
+            SetTimer(g.hwnd, kAnimationTimer, pulsa::tray::kFrameMs, nullptr);
+        } else if (g.shown_icon == IconState::busy) {
+            KillTimer(g.hwnd, kAnimationTimer);
+        }
+        g.shown_icon = view.icon;
+        g.frame = 0;
+    }
+    ui::update_panel(view);
     g.shown_tip = widen(view.tooltip);
     modify_icon();
 }
@@ -288,35 +240,6 @@ void apply_pending() {
     }
     if (view) {
         apply(*view);
-    }
-}
-
-// --- the menu ----------------------------------------------------------------------------
-
-// Appends the entries; every entry with an identifier gets the next command number.
-void append(HMENU menu, const std::vector<pulsa::tray::MenuItem>& items, std::vector<std::string>& ids) {
-    for (const auto& item : items) {
-        if (item.separator) {
-            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-            continue;
-        }
-        std::wstring text = menu_text(item.label);
-        if (!item.detail.empty()) {
-            text += L"\t" + menu_text(item.detail);
-        }
-        UINT flags = MF_STRING | (item.enabled ? 0U : MF_GRAYED);
-        if (!item.children.empty()) {
-            HMENU sub = CreatePopupMenu();
-            append(sub, item.children, ids);
-            AppendMenuW(menu, flags | MF_POPUP, reinterpret_cast<UINT_PTR>(sub), text.c_str());
-            continue;
-        }
-        UINT command = 0;
-        if (!item.id.empty()) {
-            ids.push_back(item.id);
-            command = static_cast<UINT>(ids.size());
-        }
-        AppendMenuW(menu, flags, command, text.c_str());
     }
 }
 
@@ -373,29 +296,7 @@ void accept_change(const std::string& source) {
     }
 }
 
-void show_menu(POINT at) {
-    if (g.menu_open || !g.controller) {
-        return;
-    }
-    g.menu_open = true;
-    // The view is built now, so an estimate of time left is current.
-    pulsa::tray::View view = g.controller->view();
-    apply(view);
-    std::vector<std::string> ids;
-    HMENU menu = CreatePopupMenu();
-    append(menu, view.menu, ids);
-    // Without this the menu does not close when the user clicks elsewhere.
-    SetForegroundWindow(g.hwnd);
-    UINT align = GetSystemMetrics(SM_MENUDROPALIGNMENT) != 0 ? TPM_RIGHTALIGN : TPM_LEFTALIGN;
-    auto command = static_cast<UINT>(
-        TrackPopupMenuEx(menu, align | TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, at.x, at.y, g.hwnd, nullptr));
-    PostMessageW(g.hwnd, WM_NULL, 0, 0);
-    DestroyMenu(menu);
-    g.menu_open = false;
-    if (command == 0 || command > ids.size()) {
-        return;
-    }
-    const std::string& id = ids[command - 1];
+void choose(std::string id) {
     if (id == "quit") {
         DestroyWindow(g.hwnd);
         return;
@@ -419,12 +320,26 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         return 0;
     }
     switch (message) {
+        case WM_TIMER:
+            // KillTimer can leave a tick in the queue after the state changes.
+            if (wparam == kAnimationTimer && g.shown_icon == IconState::busy) {
+                g.frame = (g.frame + 1) % pulsa::tray::kIconFrames;
+                modify_icon();
+                ui::animate_panel(g.frame);
+            }
+            return 0;
         case kMsgTray: {
             // Version 4: the event is in the low word of lparam, the anchor in wparam.
             UINT event = LOWORD(lparam);
             POINT at{GET_X_LPARAM(wparam), GET_Y_LPARAM(wparam)};
             if (event == NIN_SELECT || event == NIN_KEYSELECT || event == WM_CONTEXTMENU) {
-                show_menu(at);
+                RECT bounds{};
+                if (icon_rect(bounds)) {
+                    at = {(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2};
+                } else if (event == WM_CONTEXTMENU || wparam == 0) {
+                    GetCursorPos(&at);
+                }
+                if (g.controller) ui::show_panel(hwnd, at, g.controller->view(), choose);
             }
             return 0;
         }
@@ -440,6 +355,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             fit_icon_to_monitor();
             return 0;
         case WM_DESTROY: {
+            KillTimer(hwnd, kAnimationTimer);
             NOTIFYICONDATAW data = icon_data(0);
             Shell_NotifyIconW(NIM_DELETE, &data);
             g.icon_added = false;
@@ -514,6 +430,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
     MSG message;
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+        if (ui::panel_input(message)) continue;
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }

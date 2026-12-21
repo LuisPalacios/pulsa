@@ -26,12 +26,40 @@ namespace {
 
 using pulsa::settings::Field;
 using pulsa::settings::Form;
+using pulsa::settings::SiteState;
 
 NSString* ns(std::string_view text) {
     return [[NSString alloc] initWithBytes:text.data() length:text.size() encoding:NSUTF8StringEncoding];
 }
 
 std::string str(NSString* text) { return text == nil ? std::string{} : std::string{text.UTF8String}; }
+
+void show_state(NSTableCellView* cell, SiteState state) {
+    NSString* description = @"Unknown";
+    NSColor* color = NSColor.systemGrayColor;
+    switch (state) {
+        case SiteState::open:
+            description = @"Open";
+            color = [NSColor colorWithSRGBRed:39 / 255.0 green:133 / 255.0 blue:92 / 255.0 alpha:1];
+            break;
+        case SiteState::closed:
+            description = @"Closed";
+            color = [NSColor colorWithSRGBRed:183 / 255.0 green:93 / 255.0 blue:97 / 255.0 alpha:1];
+            break;
+        case SiteState::busy:
+            description = @"Busy";
+            color = [NSColor colorWithSRGBRed:140 / 255.0 green:191 / 255.0 blue:195 / 255.0 alpha:1];
+            break;
+        case SiteState::unknown: break;
+    }
+    cell.imageView.image = [NSImage imageWithSize:NSMakeSize(10, 10) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        [color setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:rect] fill];
+        return YES;
+    }];
+    cell.imageView.toolTip = description;
+    [cell.imageView setAccessibilityLabel:description];
+}
 
 }  // namespace
 
@@ -44,6 +72,11 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
     std::string _trace;
     std::optional<std::size_t> _editing;
     NSWindow* _window;
+    NSStackView* _sitePage;
+    NSStackView* _importPage;
+    NSButton* _import;
+    NSButton* _back;
+    NSTimer* _stateTimer;
     NSTableView* _table;
     NSTextField* _name;
     NSTextField* _host;
@@ -106,7 +139,9 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
     [self buildWindow];
     const std::optional<std::string> problem = _editor->load();
     [_table reloadData];
-    [self loadForm:std::nullopt];
+    const auto first = _editor->entries().empty() ? std::nullopt : std::optional<std::size_t>{0};
+    [self selectRow:first];
+    [self loadForm:first];
     [_sourceTable reloadData];
     [self loadSource:std::nullopt];
     if (problem) {
@@ -114,6 +149,26 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
     }
     [self traceList];
     [_window makeKeyAndOrderFront:nil];
+    [self updateStates:nil];
+    if (!_trace.empty()) {
+        [_window.contentView layoutSubtreeIfNeeded];
+        [self trace:_startup ? "startup: visible" : "startup: hidden"];
+        if (!_sitePage.hidden && _importPage.hidden) {
+            [self trace:"action: " + str(_import.title)];
+        }
+        if (_table.numberOfRows > 0) {
+            auto* cell = static_cast<NSTableCellView*>([_table viewAtColumn:0 row:0 makeIfNecessary:YES]);
+            if (cell.imageView.image) {
+                [self trace:"first indicator: " + str(cell.imageView.toolTip)];
+            }
+        }
+        const auto bounds = [](NSView* view) { return [view convertRect:view.bounds toView:nil]; };
+        [self trace:"list frame: " + [self rect:bounds(_table.enclosingScrollView)] +
+                    " probe: " + [self rect:bounds(_probe)] + " add: " + [self rect:bounds(_add)] +
+                    " save: " + [self rect:bounds(_save)]];
+    }
+    _stateTimer = [NSTimer scheduledTimerWithTimeInterval:0.4 target:self selector:@selector(updateStates:)
+                                                userInfo:nil repeats:YES];
     [NSApp activate];
     [self trace:std::string{"window: shown policy="} +
                 (NSApp.activationPolicy == NSApplicationActivationPolicyRegular ? "regular" : "other") +
@@ -141,6 +196,7 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
 }
 
 - (void)applicationWillTerminate:(NSNotification*)notification {
+    [_stateTimer invalidate];
     [self trace:"stop: closed"];
 }
 
@@ -201,19 +257,49 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
     return place;
 }
 
-- (void)buildWindow {
-    _table = [[NSTableView alloc] initWithFrame:NSZeroRect];
-    [_table addTableColumn:[[NSTableColumn alloc] initWithIdentifier:@"name"]];
-    _table.headerView = nil;
-    _table.allowsMultipleSelection = NO;
-    _table.dataSource = self;
-    _table.delegate = self;
-    [_table setAccessibilityLabel:@"Sites"];
+- (NSTextField*)heading:(NSString*)title {
+    NSTextField* heading = [NSTextField labelWithString:title];
+    heading.font = [NSFont boldSystemFontOfSize:15];
+    return heading;
+}
+
+- (NSScrollView*)scrollFor:(NSTableView*)table label:(NSString*)label {
+    NSTableColumn* column = [[NSTableColumn alloc] initWithIdentifier:label];
+    column.resizingMask = NSTableColumnAutoresizingMask;
+    [table addTableColumn:column];
+    table.headerView = nil;
+    table.rowHeight = 28;
+    table.allowsMultipleSelection = NO;
+    table.dataSource = self;
+    table.delegate = self;
+    [table setAccessibilityLabel:label];
     NSScrollView* scroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
-    scroll.documentView = _table;
+    scroll.documentView = table;
     scroll.hasVerticalScroller = YES;
     scroll.borderType = NSBezelBorder;
+    return scroll;
+}
 
+// Keep the list and form actions on the same baseline. The default action goes last on macOS.
+- (NSStackView*)actions:(NSButton*)add remove:(NSButton*)remove close:(NSButton*)close save:(NSButton*)save {
+    NSView* gap = [[NSView alloc] initWithFrame:NSZeroRect];
+    [gap setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSStackView* buttons = [NSStackView stackViewWithViews:@[ add, remove, gap, close, save ]];
+    buttons.alignment = NSLayoutAttributeFirstBaseline;
+    return buttons;
+}
+
+- (NSStackView*)column:(NSArray<NSView*>*)rows {
+    NSStackView* stack = [NSStackView stackViewWithViews:rows];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeLeading;
+    stack.spacing = 12;
+    return stack;
+}
+
+- (void)buildSites {
+    _table = [[NSTableView alloc] initWithFrame:NSZeroRect];
+    NSScrollView* scroll = [self scrollFor:_table label:@"Sites"];
     _name = [self field:@"Name" secure:NO];
     _host = [self field:@"Host" secure:NO];
     _openHidden = static_cast<NSSecureTextField*>([self field:@"Open sequence" secure:YES]);
@@ -231,138 +317,130 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
         @[ NSGridCell.emptyContentView, _show ],
         @[ [NSTextField labelWithString:@"Probe port"], _probe ],
     ]];
-    grid.rowSpacing = 8;
-    grid.columnSpacing = 8;
+    grid.rowSpacing = 10;
+    grid.columnSpacing = 12;
     grid.rowAlignment = NSGridRowAlignmentNone;
     grid.yPlacement = NSGridCellPlacementCenter;
-    [grid columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
+    [grid columnAtIndex:0].xPlacement = NSGridCellPlacementLeading;
     [grid columnAtIndex:1].xPlacement = NSGridCellPlacementFill;
-    [grid columnAtIndex:1].width = 460;
+    [grid columnAtIndex:1].width = 394;
     [grid cellForView:_show].xPlacement = NSGridCellPlacementLeading;
 
+    NSStackView* left = [self column:@[ [self heading:@"Sites"], scroll ]];
+    NSStackView* right = [self column:@[ [self heading:@"Site details"], grid ]];
+    NSStackView* sites = [NSStackView stackViewWithViews:@[ left, right ]];
+    sites.alignment = NSLayoutAttributeTop;
+    sites.spacing = 20;
     _status = [NSTextField wrappingLabelWithString:@""];
     _status.selectable = NO;
-    [_status setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationVertical];
-
     _add = [NSButton buttonWithTitle:@"Add" target:self action:@selector(addSite:)];
     _remove = [NSButton buttonWithTitle:@"Remove" target:self action:@selector(removeSite:)];
     _save = [NSButton buttonWithTitle:@"Save" target:self action:@selector(saveSite:)];
-    _save.keyEquivalent = @"\r";
     _close = [NSButton buttonWithTitle:@"Close" target:self action:@selector(closeWindow:)];
-    _close.keyEquivalent = @"\033";
+    NSStackView* actions = [self actions:_add remove:_remove close:_close save:_save];
 
-    NSStackView* listButtons = [NSStackView stackViewWithViews:@[ _add, _remove ]];
-    NSView* gap = [[NSView alloc] initWithFrame:NSZeroRect];
-    [gap setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
-    // The default button goes last on this system.
-    NSStackView* formButtons = [NSStackView stackViewWithViews:@[ gap, _close, _save ]];
+    _import = [NSButton buttonWithTitle:@"Import sites from GitHub" target:self action:@selector(openImport:)];
+    _import.image = [NSImage imageWithSystemSymbolName:@"square.and.arrow.down" accessibilityDescription:nil];
+    _import.imagePosition = NSImageLeading;
+    _import.controlSize = NSControlSizeLarge;
+    _sitePage = [self column:@[ sites, actions, _status, _import ]];
+    [NSLayoutConstraint activateConstraints:@[
+        [scroll.widthAnchor constraintEqualToConstant:236],
+        [scroll.heightAnchor constraintEqualToAnchor:grid.heightAnchor],
+        [actions.widthAnchor constraintEqualToAnchor:sites.widthAnchor],
+        [_status.widthAnchor constraintEqualToAnchor:sites.widthAnchor],
+        [_status.heightAnchor constraintEqualToConstant:36],
+        [_import.widthAnchor constraintEqualToAnchor:sites.widthAnchor],
+    ]];
+}
 
-    NSStackView* left = [NSStackView stackViewWithViews:@[ scroll, listButtons ]];
-    left.orientation = NSUserInterfaceLayoutOrientationVertical;
-    left.alignment = NSLayoutAttributeLeading;
-    left.distribution = NSStackViewDistributionFill;
-    NSStackView* right = [NSStackView stackViewWithViews:@[ grid, _status, formButtons ]];
-    right.orientation = NSUserInterfaceLayoutOrientationVertical;
-    right.alignment = NSLayoutAttributeLeading;
-    right.distribution = NSStackViewDistributionFill;
-    right.spacing = 12;
-    NSStackView* sites = [NSStackView stackViewWithViews:@[ left, right ]];
-    sites.orientation = NSUserInterfaceLayoutOrientationHorizontal;
-    sites.alignment = NSLayoutAttributeTop;
-    sites.spacing = 16;
-
-    // Sources from GitHub: a list, and the gh account and the link of the one chosen.
-    NSBox* line = [[NSBox alloc] initWithFrame:NSZeroRect];
-    line.boxType = NSBoxSeparator;
-    NSTextField* heading = [NSTextField labelWithString:@"Sources from GitHub"];
-    heading.font = [NSFont boldSystemFontOfSize:NSFont.systemFontSize];
+- (void)buildImport {
     _sourceTable = [[NSTableView alloc] initWithFrame:NSZeroRect];
-    [_sourceTable addTableColumn:[[NSTableColumn alloc] initWithIdentifier:@"source"]];
-    _sourceTable.headerView = nil;
-    _sourceTable.allowsMultipleSelection = NO;
-    _sourceTable.dataSource = self;
-    _sourceTable.delegate = self;
-    [_sourceTable setAccessibilityLabel:@"Sources"];
-    NSScrollView* sourceScroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
-    sourceScroll.documentView = _sourceTable;
-    sourceScroll.hasVerticalScroller = YES;
-    sourceScroll.borderType = NSBezelBorder;
+    NSScrollView* scroll = [self scrollFor:_sourceTable label:@"Saved imports"];
     _newSource = [NSButton buttonWithTitle:@"New" target:self action:@selector(newSource:)];
     _removeSource = [NSButton buttonWithTitle:@"Remove" target:self action:@selector(removeSource:)];
-    NSStackView* sourceLeft = [NSStackView stackViewWithViews:@[
-        sourceScroll, [NSStackView stackViewWithViews:@[ _newSource, _removeSource ]]
+    _account = [self field:@"gh Account" secure:NO];
+    _account.placeholderString = @"GitHub username";
+    _link = [self field:@"Raw Link" secure:NO];
+    _link.placeholderString = @"https://raw.githubusercontent.com/…";
+    NSGridView* grid = [NSGridView gridViewWithViews:@[
+        @[ [NSTextField labelWithString:@"gh Account:"], _account ],
+        @[ [NSTextField labelWithString:@"Raw Link:"], _link ],
     ]];
-    sourceLeft.orientation = NSUserInterfaceLayoutOrientationVertical;
-    sourceLeft.alignment = NSLayoutAttributeLeading;
-
-    _account = [self field:@"Account" secure:NO];
-    _link = [self field:@"Link" secure:NO];
-    NSGridView* sourceGrid = [NSGridView gridViewWithViews:@[
-        @[ [NSTextField labelWithString:@"Account"], _account ],
-        @[ [NSTextField labelWithString:@"Link"], _link ],
-    ]];
-    sourceGrid.rowSpacing = 8;
-    sourceGrid.columnSpacing = 8;
-    [sourceGrid columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
-    [sourceGrid columnAtIndex:1].xPlacement = NSGridCellPlacementFill;
-    [sourceGrid columnAtIndex:1].width = 460;
+    grid.rowSpacing = 10;
+    grid.columnSpacing = 12;
+    [grid columnAtIndex:0].xPlacement = NSGridCellPlacementLeading;
+    [grid columnAtIndex:1].xPlacement = NSGridCellPlacementFill;
     _sourceStatus = [NSTextField wrappingLabelWithString:@""];
-    _sourceStatus.selectable = YES;  // so a command it suggests can be copied
-    _saveSource = [NSButton buttonWithTitle:@"Save source" target:self action:@selector(saveSource:)];
-    NSView* sourceGap = [[NSView alloc] initWithFrame:NSZeroRect];
-    [sourceGap setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSStackView* sourceButtons = [NSStackView stackViewWithViews:@[ sourceGap, _saveSource ]];
-    NSStackView* sourceRight = [NSStackView stackViewWithViews:@[ sourceGrid, _sourceStatus, sourceButtons ]];
-    sourceRight.orientation = NSUserInterfaceLayoutOrientationVertical;
-    sourceRight.alignment = NSLayoutAttributeLeading;
-    sourceRight.spacing = 12;
-    NSStackView* sourceRow = [NSStackView stackViewWithViews:@[ sourceLeft, sourceRight ]];
-    sourceRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
-    sourceRow.alignment = NSLayoutAttributeTop;
-    sourceRow.spacing = 16;
-
-    NSBox* startupLine = [[NSBox alloc] initWithFrame:NSZeroRect];
-    startupLine.boxType = NSBoxSeparator;
-    _startup = [NSButton checkboxWithTitle:@"Start Pulsa when I sign in" target:self action:@selector(toggleStartup:)];
-    _startupMessage = [NSTextField labelWithString:@""];
-    _startupMessage.textColor = NSColor.secondaryLabelColor;
-    _startupMessage.lineBreakMode = NSLineBreakByTruncatingTail;
-    [_startupMessage setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
-    [_startupMessage setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
-                                             forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSStackView* startupRow = [NSStackView stackViewWithViews:@[ _startup, _startupMessage ]];
-    startupRow.alignment = NSLayoutAttributeFirstBaseline;
-    startupRow.spacing = 16;
-    [self updateStartup:std::nullopt];
-
-    NSStackView* root = [NSStackView stackViewWithViews:@[ sites, line, heading, sourceRow, startupLine, startupRow ]];
-    root.orientation = NSUserInterfaceLayoutOrientationVertical;
-    root.alignment = NSLayoutAttributeLeading;
-    root.spacing = 12;
-    root.edgeInsets = NSEdgeInsetsMake(16, 16, 16, 16);
-
+    _sourceStatus.selectable = YES;
+    _back = [NSButton buttonWithTitle:@"Close" target:self action:@selector(closeImport:)];
+    _saveSource = [NSButton buttonWithTitle:@"Import" target:self action:@selector(saveSource:)];
+    [_sourceStatus setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [_sourceStatus setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                            forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSStackView* submit = [NSStackView stackViewWithViews:@[ _sourceStatus, _saveSource ]];
+    submit.alignment = NSLayoutAttributeFirstBaseline;
+    NSView* gap = [[NSView alloc] initWithFrame:NSZeroRect];
+    NSStackView* actions = [NSStackView stackViewWithViews:@[ _newSource, _removeSource, gap, _back ]];
+    actions.alignment = NSLayoutAttributeFirstBaseline;
+    _importPage = [self column:@[ [self heading:_import.title], grid, submit, [self heading:@"Saved imports"],
+                                  scroll, actions ]];
     [NSLayoutConstraint activateConstraints:@[
-        [scroll.widthAnchor constraintEqualToConstant:250],
-        [scroll.heightAnchor constraintGreaterThanOrEqualToConstant:220],
-        [left.heightAnchor constraintEqualToAnchor:right.heightAnchor],
-        [_status.widthAnchor constraintEqualToAnchor:grid.widthAnchor],
-        [_status.heightAnchor constraintGreaterThanOrEqualToConstant:34],
-        [formButtons.widthAnchor constraintEqualToAnchor:grid.widthAnchor],
-        [line.widthAnchor constraintEqualToAnchor:sites.widthAnchor],
-        [sourceScroll.widthAnchor constraintEqualToConstant:250],
-        [sourceScroll.heightAnchor constraintEqualToConstant:84],
-        [_sourceStatus.widthAnchor constraintEqualToAnchor:sourceGrid.widthAnchor],
-        [_sourceStatus.heightAnchor constraintGreaterThanOrEqualToConstant:50],
-        [sourceButtons.widthAnchor constraintEqualToAnchor:sourceGrid.widthAnchor],
-        [startupLine.widthAnchor constraintEqualToAnchor:sites.widthAnchor],
-        [startupRow.widthAnchor constraintEqualToAnchor:sites.widthAnchor],
+        [scroll.widthAnchor constraintEqualToAnchor:_importPage.widthAnchor],
+        [scroll.heightAnchor constraintEqualToConstant:100],
+        [grid.widthAnchor constraintEqualToAnchor:_importPage.widthAnchor],
+        [actions.widthAnchor constraintEqualToAnchor:_importPage.widthAnchor],
+        [submit.widthAnchor constraintEqualToAnchor:_importPage.widthAnchor],
+        [_sourceStatus.heightAnchor constraintEqualToConstant:54],
     ]];
+}
+
+- (void)buildWindow {
+    [self buildSites];
+    [self buildImport];
+    NSView* pages = [[NSView alloc] initWithFrame:NSZeroRect];
+    for (NSStackView* page in @[ _sitePage, _importPage ]) {
+        page.translatesAutoresizingMaskIntoConstraints = NO;
+        [pages addSubview:page];
+        [NSLayoutConstraint activateConstraints:@[
+            [page.leadingAnchor constraintEqualToAnchor:pages.leadingAnchor],
+            [page.trailingAnchor constraintEqualToAnchor:pages.trailingAnchor],
+            [page.topAnchor constraintEqualToAnchor:pages.topAnchor],
+            [page.bottomAnchor constraintLessThanOrEqualToAnchor:pages.bottomAnchor],
+        ]];
+    }
+    _importPage.hidden = YES;
+    _save.keyEquivalent = @"\r";
+    _close.keyEquivalent = @"\033";
+    NSStackView* root = [self column:@[ pages ]];
+    root.edgeInsets = NSEdgeInsetsMake(20, 20, 20, 20);
+
+    const auto standard = pulsa::config_folder();
+    if (standard && standard->lexically_normal() == _editor->folder().lexically_normal()) {
+        NSBox* line = [[NSBox alloc] initWithFrame:NSZeroRect];
+        line.boxType = NSBoxSeparator;
+        _startup = [NSButton checkboxWithTitle:@"Start Pulsa when I sign in" target:self action:@selector(toggleStartup:)];
+        _startupMessage = [NSTextField labelWithString:@""];
+        _startupMessage.textColor = NSColor.secondaryLabelColor;
+        _startupMessage.lineBreakMode = NSLineBreakByTruncatingTail;
+        [_startupMessage setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [_startupMessage setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                                 forOrientation:NSLayoutConstraintOrientationHorizontal];
+        NSStackView* row = [NSStackView stackViewWithViews:@[ _startup, _startupMessage ]];
+        row.alignment = NSLayoutAttributeFirstBaseline;
+        row.spacing = 16;
+        [root addArrangedSubview:line];
+        [root addArrangedSubview:row];
+        [line.widthAnchor constraintEqualToAnchor:pages.widthAnchor].active = YES;
+        [row.widthAnchor constraintEqualToAnchor:pages.widthAnchor].active = YES;
+        [self updateStartup:std::nullopt];
+    }
 
     _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 600, 320)
                                           styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
                                             backing:NSBackingStoreBuffered
                                               defer:NO];
-    _window.title = @"Pulsa settings";
+    _window.title = @"Pulsa Settings";
     _window.releasedWhenClosed = NO;
     _window.delegate = self;
     _window.contentView = root;
@@ -455,24 +533,56 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
 }
 
 - (NSView*)tableView:(NSTableView*)tableView viewForTableColumn:(NSTableColumn*)column row:(NSInteger)row {
-    NSTableCellView* cell = [tableView makeViewWithIdentifier:@"site" owner:self];
+    NSTableCellView* cell = [tableView makeViewWithIdentifier:column.identifier owner:self];
     if (cell == nil) {
         cell = [[NSTableCellView alloc] initWithFrame:NSZeroRect];
-        cell.identifier = @"site";
+        cell.identifier = column.identifier;
         NSTextField* text = [NSTextField labelWithString:@""];
+        text.lineBreakMode = NSLineBreakByTruncatingTail;
+        [text setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                       forOrientation:NSLayoutConstraintOrientationHorizontal];
         text.translatesAutoresizingMaskIntoConstraints = NO;
         [cell addSubview:text];
         cell.textField = text;
+        if (tableView == _table) {
+            NSImageView* dot = [[NSImageView alloc] initWithFrame:NSZeroRect];
+            dot.translatesAutoresizingMaskIntoConstraints = NO;
+            [cell addSubview:dot];
+            cell.imageView = dot;
+            [NSLayoutConstraint activateConstraints:@[
+                [dot.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor constant:-6],
+                [dot.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor],
+                [dot.widthAnchor constraintEqualToConstant:10],
+                [dot.heightAnchor constraintEqualToConstant:10],
+            ]];
+        }
         [NSLayoutConstraint activateConstraints:@[
-            [text.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor constant:2],
-            [text.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor constant:-2],
+            [text.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor constant:6],
+            [text.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor constant:tableView == _table ? -24 : -6],
             [text.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor],
         ]];
     }
     const auto at = static_cast<std::size_t>(row);
     cell.textField.stringValue = ns(tableView == _sourceTable ? pulsa::settings::source_label(_editor->sources()[at])
                                                               : pulsa::settings::entry_label(_editor->entries()[at]));
+    if (tableView == _table) {
+        show_state(cell, _editor->state(at));
+    }
     return cell;
+}
+
+// Refresh only the visible dots. The selection, field editor and any unsaved changes stay in place.
+- (void)updateStates:(NSTimer*)timer {
+    if (!_window.visible || _sitePage.hidden || !_editor->refresh_states()) {
+        return;
+    }
+    const NSRange visible = [_table rowsInRect:_table.visibleRect];
+    for (NSUInteger i = visible.location; i < NSMaxRange(visible); ++i) {
+        auto* cell = static_cast<NSTableCellView*>([_table viewAtColumn:0 row:static_cast<NSInteger>(i) makeIfNecessary:NO]);
+        if (cell) {
+            show_state(cell, _editor->state(i));
+        }
+    }
 }
 
 - (void)tableViewSelectionDidChange:(NSNotification*)notification {
@@ -512,6 +622,9 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
 
 // This preference takes effect on its own, without saving a site or source.
 - (void)updateStartup:(std::optional<bool>)desired {
+    if (!_startup) {
+        return;
+    }
     auto state = pulsa::settings::startup(_editor->folder(), desired);
     NSString* message = state ? @"" : ns(state.error());
     if (!state && desired.has_value()) {
@@ -546,14 +659,30 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
     [_window makeFirstResponder:_name];
 }
 
-// Return in a source's field saves the source; anywhere else it saves the site.
-- (BOOL)editingSource {
-    NSResponder* responder = _window.firstResponder;
-    if ([responder isKindOfClass:[NSText class]]) {
-        id field = static_cast<NSText*>(responder).delegate;
-        return field == _account || field == _link;
+// Only the visible pane owns Return and Escape.
+- (void)showImport:(BOOL)importing {
+    [_window makeFirstResponder:nil];
+    _sitePage.hidden = importing;
+    _importPage.hidden = !importing;
+    _save.keyEquivalent = importing ? @"" : @"\r";
+    _close.keyEquivalent = importing ? @"" : @"\033";
+    _saveSource.keyEquivalent = importing ? @"\r" : @"";
+    _back.keyEquivalent = importing ? @"\033" : @"";
+    [_window recalculateKeyViewLoop];
+    if (importing) {
+        [_window makeFirstResponder:_account];
+    } else {
+        [self updateStates:nil];
+        [_window makeFirstResponder:_table];
     }
-    return responder == _account || responder == _link;
+}
+
+- (void)openImport:(id)sender {
+    [self showImport:YES];
+}
+
+- (void)closeImport:(id)sender {
+    [self showImport:NO];
 }
 
 // --- sources -----------------------------------------------------------------------
@@ -582,6 +711,8 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
     _removeSource.enabled = chosen && own && !_checking;
     _newSource.enabled = !_checking;
     _sourceTable.enabled = !_checking;
+    _back.enabled = !_checking;
+    _saveSource.title = chosen ? @"Update" : @"Import";
 }
 
 // Puts a source in its fields, or empties them for a new one, and says how it stands.
@@ -593,7 +724,7 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
     _link.stringValue = ns(entry.link);
     [self enableSourceControls];
     if (!chosen) {
-        [self showSourceStatus:"New source: the gh account that can open the file, and the link to it as GitHub shows it."];
+        [self showSourceStatus:"I'll use “gh” to download the link. Paste it exactly as shown in GitHub."];
     } else if (!entry.own) {
         [self showSourceStatus:entry.status + " It is written by hand in pulsa.yaml; change it there."];
     } else {
@@ -625,7 +756,11 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
     const std::string replacing =
         _source && *_source < _editor->sources().size() ? _editor->sources()[*_source].name : std::string{};
     const std::string account = str(_account.stringValue);
-    const std::string link = str(_link.stringValue);
+    std::string link = str(_link.stringValue);
+    if (const auto suffix = link.find_first_of("?#"); suffix != std::string::npos) {
+        link.resize(suffix);
+        _link.stringValue = ns(link);
+    }
     const std::filesystem::path folder = _editor->folder();
     _checking = YES;
     [self enableSourceControls];
@@ -640,14 +775,31 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
     });
 }
 
+// Imports can move or remove a site. Keep a draft only if it still belongs to the same editable site.
+- (std::optional<pulsa::settings::Entry>)selectedEntry {
+    if (_editing && *_editing < _editor->entries().size()) {
+        return _editor->entries()[*_editing];
+    }
+    return std::nullopt;
+}
+
+- (void)reloadSitesKeeping:(const std::optional<pulsa::settings::Entry>&)previous {
+    _filling = YES;
+    [_table reloadData];
+    _editing = previous ? _editor->index_of(previous->name) : std::nullopt;
+    [self selectRow:_editing];
+    if (previous && (!_editing || !_editor->editable(_editing) || _editor->entries()[*_editing] != *previous)) {
+        [self loadForm:_editing];
+    }
+}
+
 - (void)sourceChecked:(const pulsa::settings::SourceCheck&)result
               account:(const std::string&)account
                  link:(const std::string&)link {
     _checking = NO;
+    const auto previous = [self selectedEntry];
     const std::optional<std::string> problem = _editor->load();
-    [_table reloadData];
-    [self selectRow:std::nullopt];
-    [self loadForm:std::nullopt];
+    [self reloadSitesKeeping:previous];
     const std::optional<std::size_t> index = result.ok ? _editor->source_index(result.name) : _source;
     [_sourceTable reloadData];
     [self selectSource:index];
@@ -680,14 +832,13 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
                       if (response != NSAlertSecondButtonReturn) {
                           return;
                       }
+                      const auto previous = [self selectedEntry];
                       auto removed = self->_editor->remove_source_at(index);
                       if (!removed) {
                           [self showSourceStatus:removed.error()];
                           return;
                       }
-                      [self->_table reloadData];
-                      [self selectRow:std::nullopt];
-                      [self loadForm:std::nullopt];
+                      [self reloadSitesKeeping:previous];
                       [self->_sourceTable reloadData];
                       [self selectSource:std::nullopt];
                       [self loadSource:std::nullopt];
@@ -698,10 +849,6 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
 }
 
 - (void)saveSite:(id)sender {
-    if ([self editingSource]) {
-        [self saveSource:sender];
-        return;
-    }
     const Form form{str(_name.stringValue), str(_host.stringValue), str([self openField].stringValue),
                     str([self closeField].stringValue), str(_probe.stringValue)};
     auto saved = _editor->save(_editing, form);

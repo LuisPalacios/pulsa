@@ -14,6 +14,7 @@
 
 using namespace std::chrono_literals;
 using pulsa::Accepted;
+using pulsa::Operation;
 using pulsa::ProbeOutcome;
 using pulsa::Snapshot;
 using pulsa::State;
@@ -85,7 +86,7 @@ std::optional<State> state_of(const Snapshot& snapshot, const char* name) {
 
 bool settled(const Snapshot& snapshot, const char* name, State state) {
     const pulsa::SiteView* site = snapshot.find(name);
-    return site && !site->busy && state_of(snapshot, name) == state;
+    return site && !site->busy && !site->operation && state_of(snapshot, name) == state;
 }
 
 // Holds every probe until released, so a command stays in flight.
@@ -152,6 +153,8 @@ PULSA_TEST(service_open_confirms_and_reports_every_step_in_order) {
     for (const auto& snapshot : snapshots.all()) {
         ordered = ordered && snapshot->revision > revision;
         revision = snapshot->revision;
+        const auto* site = snapshot->find("lab");
+        PULSA_CHECK(site && (site->busy ? site->operation == Operation::open : !site->operation));
         auto state = state_of(*snapshot, "lab");
         if (state && (seen.empty() || seen.back() != *state)) {
             seen.push_back(*state);
@@ -159,6 +162,36 @@ PULSA_TEST(service_open_confirms_and_reports_every_step_in_order) {
     }
     PULSA_CHECK(ordered);
     PULSA_CHECK((seen == std::vector{State::unknown, State::checking, State::knocking, State::verifying, State::open}));
+}
+
+PULSA_TEST(service_reports_each_sites_operation_while_queued_and_running) {
+    FakeNetwork net;
+    net.probes = {ProbeOutcome::answered, ProbeOutcome::answered, ProbeOutcome::timed_out};
+    Gate gate;
+    net.before_probe = gate.hook();
+    Snapshots snapshots;
+    pulsa::Service service{net, snapshots.observer()};
+    service.set_sites({lab("one"), lab("two")});
+    PULSA_CHECK(service.check("one") == Accepted::yes);
+    PULSA_CHECK(gate.wait_for_probe());
+    PULSA_CHECK(service.close("two") == Accepted::yes);
+    PULSA_CHECK(service.open("two") == Accepted::busy);
+    auto queued = service.snapshot();
+    gate.release();
+    const auto* pending = queued->find("two");
+    PULSA_CHECK(pending && pending->busy && pending->operation == Operation::close);
+    PULSA_CHECK(snapshots.wait([](const Snapshot& s) {
+        const auto* first = s.find("one");
+        const auto* second = s.find("two");
+        return first && first->busy && first->operation == Operation::check &&
+               second && second->busy && second->operation == Operation::close;
+    }) != nullptr);
+    PULSA_CHECK(snapshots.wait([](const Snapshot& s) {
+        const auto* second = s.find("two");
+        return settled(s, "one", State::open) && second && second->operation == Operation::close &&
+               state_of(s, "two") == State::verifying;
+    }) != nullptr);
+    PULSA_CHECK(snapshots.wait([](const Snapshot& s) { return settled(s, "two", State::closed); }) != nullptr);
 }
 
 PULSA_TEST(service_refuses_a_command_for_a_busy_or_unknown_site) {
@@ -276,6 +309,6 @@ PULSA_TEST(service_stop_cancels_an_operation_between_two_steps) {
     PULSA_CHECK(net.count("knock") == 1);
     auto last = snapshots.all().back();
     const pulsa::SiteView* site = last->find("lab");
-    PULSA_CHECK(site && !site->busy && site->statuses.size() == 1 &&
+    PULSA_CHECK(site && !site->busy && !site->operation && site->statuses.size() == 1 &&
                 site->statuses.front().failure() == pulsa::Failure::cancelled);
 }

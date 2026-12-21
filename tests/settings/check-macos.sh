@@ -128,6 +128,17 @@ has "$trace" '^window: shown '
 expect 'starts from LaunchServices and shows its window' $?
 grep -q -x -F 'list: home (pulsa.yaml), lab' "$trace"
 expect 'lists both files, the hand-written site marked' $? "$(grep '^list:' "$trace" | head -1)"
+grep -Fxq 'first indicator: Unknown' "$trace"
+expect 'without a tray the first site has a neutral indicator' $?
+grep -Fxq 'action: Import sites from GitHub' "$trace" && grep -Fq 'Paste it exactly as shown in GitHub.' "$trace"
+expect 'GitHub import has its own pane behind the Sites action' $?
+grep -Fxq 'startup: hidden' "$trace"
+expect 'a custom profile omits the sign-in preference' $?
+layout="$(grep '^list frame:' "$trace" | head -1)"
+awk 'function aligned(a,b) { return (a-b <= 3 && a-b >= -3) }
+     { split($3,l,","); split($5,p,","); split($7,a,","); split($9,s,",")
+       exit !(NF == 9 && l[4] > 100 && aligned(l[2],p[2]) && aligned(a[2],s[2])) }' <<< "$layout"
+expect 'the list ends at Probe port and the actions share a baseline' $? "$layout"
 grep -q 'policy=regular root=0' "$trace"
 expect 'a regular application, not root' $?
 pid="$(settings_pids | head -1)"
@@ -174,13 +185,13 @@ gone settings_pids
 echo
 echo '== started from the tray'
 open -n -g "$tray" --args --config-dir "$folder" --trace "$tray_trace"
-has "$tray_trace" '^menu: Pulsa: '
+has "$tray_trace" '^menu-end$'
 expect 'the tray starts' $?
 block="$(awk '/^menu-end/{last=buf; buf=""; next} {buf=buf $0 "\n"} END{printf "%s", last}' "$tray_trace")"
-tail_three="$(printf '%s' "$block" | grep '^menu: ' | tail -3 | tr '\n' '|')"
-three=1
-[ "$tail_three" = 'menu: Settings…|menu: Reload configuration|menu: Quit|' ] && three=0
-expect 'its menu has Settings before Reload and Quit' "$three" "$tail_three"
+tail_two="$(printf '%s' "$block" | grep '^menu: ' | tail -2 | tr '\n' '|')"
+two=1
+[ "$tail_two" = 'menu: Settings…|menu: Quit|' ] && two=0
+expect 'its menu ends with Settings and Quit' "$two" "$tail_two"
 
 tpid="$(tray_pid)"
 kill -USR1 "${tpid:?Missing tray process}"
@@ -191,14 +202,13 @@ spid="$(settings_pids | head -1)"
 expect "as an application of its own, on the tray's folder" $?
 
 "$cli" --config-dir "$folder" site add later --host 192.0.2.30 --open 47301/udp >/dev/null
-sleep 1
-if grep -q '^menu: later' "$tray_trace"; then early=1; else early=0; fi
-expect 'the tray shows no edit while the window is open' "$early"
+has "$tray_trace" '^menu: later \[neutral enabled\]$'
+expect 'the tray follows edits while Settings is open and leaves an unverified site neutral' $?
 kill -TERM "${spid:?Missing settings process}"
 has "$tray_trace" '^settings: ended$'
 expect 'the tray hears that it ended' $?
-has "$tray_trace" '^menu: later: unknown'
-expect 'and reads the configuration again' $? "$(grep '^menu: later' "$tray_trace" | tail -1)"
+has "$tray_trace" '^configuration: reloaded$'
+expect 'and requests a full reload' $?
 
 kill -TERM "$tpid"
 gone tray_pid

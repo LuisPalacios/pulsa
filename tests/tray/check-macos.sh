@@ -91,14 +91,15 @@ trace_has '^menu: listening \[on disabled\]$'
 expect 'the switch is on and disabled without a close sequence' $?
 trace_has '^menu: silent \[off enabled\]$'
 expect 'the closed site has an active off switch' $?
-expected='Pulsa|---|listening [on disabled]|silent [off enabled]|---|Settings…|Quit|'
+version="$("$cli" --version | awk '{print $2}')"
+expected="Pulsa $version|---|listening [on disabled]|silent [off enabled]|---|Settings…|About…|Quit|"
 flat=1
 for _ in $(seq 1 50); do
   rows="$(awk '/^menu-end/{last=buf; buf=""} /^menu: /{buf=buf substr($0,7) "|"} END{print last}' "$trace")"
   if [ "$rows" = "$expected" ]; then flat=0; break; fi
   sleep 0.1
 done
-expect 'plain title, two switches and only Settings and Quit' "$flat" "$rows"
+expect 'the CLI version, two switches, Settings, About and Quit' "$flat" "$rows"
 trace_has '^panel: fits$'
 expect 'the short list fits without scrolling' $?
 

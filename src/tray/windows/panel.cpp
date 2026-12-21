@@ -1,5 +1,6 @@
 // A top-level popup with native buttons. The same button stays in place through a probe.
 #include "pulsa/tray.hpp"
+#include "pulsa/version.hpp"
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -329,7 +330,7 @@ void show_panel(HWND owner, POINT anchor, const View& view, ActionHandler choose
     cls.hbrBackground = GetSysColorBrush(COLOR_MENU);
     cls.lpfnWndProc = panel_proc;
     RegisterClassW(&cls);
-    panel.window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kPanelClass, L"Pulsa",
+    panel.window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kPanelClass, widen(kAppTitle).c_str(),
                                    WS_POPUP | WS_BORDER | WS_CLIPCHILDREN, anchor.x, anchor.y, 1, 1,
                                    owner, nullptr, cls.hInstance, nullptr);
     if (!panel.window) return;

@@ -73,6 +73,10 @@ has() { # file, extended regular expression, tries of 0.1 s
 }
 settings_pids() { pgrep -f "/pulsa-settings --config-dir $folder( |$)"; }
 settings_running() { settings_pids >/dev/null; }
+activate_settings() {
+  timeout 5 xdotool search --sync --onlyvisible --name 'Settings$' windowactivate --sync
+}
+about_closed() { ! xdotool search --onlyvisible --name '^About Pulsa$' >/dev/null; }
 gone() { # a command that prints pids; waits until it prints none
   for _ in $(seq 1 50); do
     [ -z "$("$@")" ] && return 0
@@ -121,7 +125,12 @@ one=1
 expect 'and one process is left' "$one"
 
 if [ "$real_keys" -eq 1 ]; then
-  xdotool search --sync --name '^Pulsa settings$' windowactivate --sync >/dev/null 2>&1
+  activate_settings || exit 1
+  version="$("$cli" --version | awk '{print $2}')"
+  title="$(xdotool getactivewindow getwindowname)"
+  matches=1
+  [ "$title" = "Pulsa $version — Settings" ] && matches=0
+  expect 'the title shows the CLI version' "$matches" "$title"
   before="$(own_file)"
   grep -Fxq 'startup: disabled' "$trace" && [ ! -e "$startup" ]
   expect 'start at sign-in defaults to off' $?
@@ -172,7 +181,7 @@ if [ "$real_keys" -eq 1 ]; then
   sleep 0.5
   own_file | grep -q 'name: "extra"'
   expect 'Escape keeps the site' $?
-  xdotool search --sync --name '^Pulsa settings$' windowactivate --sync >/dev/null 2>&1
+  activate_settings || exit 1
   keys alt+r
   sleep 0.5
   keys alt+r
@@ -202,7 +211,7 @@ if [ "$real_keys" -eq 1 ]; then
   has "$trace" '^window: shown root=0$' || exit 1
   grep -Fxq 'startup: enabled' "$trace"
   expect 'a fresh window reads the saved login choice' $?
-  xdotool search --sync --name '^Pulsa settings$' windowactivate --sync >/dev/null 2>&1
+  activate_settings || exit 1
   keys alt+i
   has "$trace" '^startup: disabled$' && [ ! -e "$startup" ]
   expect 'clearing the checkbox removes the startup entry' $?
@@ -259,6 +268,15 @@ until_true() {
 }
 until_true layout_has $'\tlab$'
 expect 'the tray starts on the same folder' $?
+if [ "$real_keys" -eq 1 ]; then
+  about_id="$(layout | awk -F '\t' '$2 == "About…" {print $1; exit}')"
+  busctl --user call "$name" /MenuBar com.canonical.dbusmenu Event -- isvu "${about_id:-0}" clicked s '' 0 >/dev/null
+  timeout 5 xdotool search --sync --onlyvisible --name '^About Pulsa$' windowactivate --sync
+  expect 'About opens its own window' $?
+  keys Escape
+  until_true about_closed && ! grep -q 'the settings window closed' "$err"
+  expect 'About closes without reloading Settings' $?
+fi
 settings_id="$(layout | awk -F '\t' '$2 ~ /^Settings/ {print $1; exit}')"
 busctl --user call "$name" /MenuBar com.canonical.dbusmenu Event -- isvu "${settings_id:-0}" clicked s '' 0 >/dev/null 2>&1
 expect 'a host sends "clicked" on Settings' $? "id ${settings_id:-none}"

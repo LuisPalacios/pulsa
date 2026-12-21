@@ -159,7 +159,9 @@ try {
     Expect 'the first probe confirms the listening site' (WaitSite 'listening, open' $true)
     Expect 'the second probe finds its site closed' (WaitSite 'silent, closed' $true)
     $items = [TrayCheck]::Labels($panel)
-    Expect 'the panel has two site buttons, Settings and Quit' (($items -join '|') -ceq 'Pulsa|listening, open|silent, closed|Settings…|Quit') ($items -join ' / ')
+    $version = (& $cli --version).Split(' ')[1]
+    $expected = "Pulsa $version|listening, open|silent, closed|Settings…|About…|Quit"
+    Expect 'the panel shows the CLI version, two sites, Settings, About and Quit' (($items -join '|') -ceq $expected) ($items -join ' / ')
 
     # Keep the original panel handle through all three actions. The listener follows the knock.
     $received = $knocks.ReceiveAsync()
@@ -191,6 +193,26 @@ try {
     [void][TrayCheck]::PostMessageW($script:hwnd, $taskbar, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 500
     Expect 'TaskbarCreated keeps the icon (simulated)' (-not $proc.HasExited -and [TrayCheck]::IconThere($script:hwnd))
+
+    $panel = OpenPanel
+    Keys @('Up', 'Up', 'Enter')
+    $script:about = [IntPtr]::Zero
+    $visible = Until { ($script:about = [TrayCheck]::WindowOf([uint32]$proc.Id, '#32770', $true)) -ne [IntPtr]::Zero }
+    Expect 'About opens its own dialog' ($visible -and [TrayCheck]::Text($script:about) -ceq 'About Pulsa')
+    if ($visible) {
+        Add-Type -AssemblyName UIAutomationClient
+        $dialog = [System.Windows.Automation.AutomationElement]::FromHandle($script:about)
+        $controls = $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $names = @($controls | ForEach-Object { $_.Current.Name -split '\r?\n' })
+        # A task dialog can expose the whole content as one link control.
+        $links = $controls | Where-Object {
+            $_.Current.ClassName -eq 'CCSysLink' -or $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Hyperlink
+        } | ForEach-Object { $_.Current.Name -split '\r?\n' }
+        Expect 'About shows the version and copyright' ($names -ccontains "Pulsa $version" -and $names -ccontains '(c) Luis Palacios')
+        Expect 'About links to the project' ($links -ccontains 'https://github.com/LuisPalacios/pulsa')
+        [void][TrayCheck]::PostMessageW($script:about, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+        Expect 'About closes without quitting' (Until { ![TrayCheck]::IsWindowVisible($script:about) -and !$proc.HasExited })
+    }
 
     $panel = OpenPanel
     Keys @('Up', 'Enter')

@@ -19,6 +19,7 @@
 #include "pulsa/settings.hpp"
 #include "pulsa/store.hpp"
 #include "pulsa/tray.hpp"
+#include "pulsa/version.hpp"
 
 using namespace std::chrono_literals;
 using pulsa::Status;
@@ -105,14 +106,15 @@ PULSA_TEST(tray_logo_keeps_the_letter_and_animates_only_the_turquoise_centre) {
     }
 }
 
-PULSA_TEST(tray_view_without_sites_has_only_the_title_settings_and_quit) {
+PULSA_TEST(tray_view_without_sites_has_only_the_title_settings_about_and_quit) {
     View view = pulsa::tray::build_view(pulsa::Snapshot{}, {}, {});
     PULSA_CHECK(view.icon == IconState::unknown);
     PULSA_CHECK(view.tooltip == "Pulsa");
-    PULSA_CHECK(view.menu.size() == 4);
-    PULSA_CHECK(view.menu[0].label == "Pulsa" && !view.menu[0].enabled);
+    PULSA_CHECK(view.menu.size() == 5);
+    PULSA_CHECK(view.menu[0].label == "Pulsa " + std::string{pulsa::kVersion} && !view.menu[0].enabled);
     PULSA_CHECK(view.menu[1].separator);
-    PULSA_CHECK(view.menu[2].id == "settings" && view.menu[3].id == "quit");
+    PULSA_CHECK(view.menu[2].id == "settings" && view.menu[3].id == "about" && view.menu[4].id == "quit");
+    PULSA_CHECK(view.menu[3].label == "About…" && view.menu[3].enabled);
 }
 
 PULSA_TEST(tray_view_has_one_switch_per_site) {
@@ -128,9 +130,10 @@ PULSA_TEST(tray_view_has_one_switch_per_site) {
     View view = pulsa::tray::build_view(snapshot, sites, {});
 
     PULSA_CHECK(view.icon == IconState::open);
-    PULSA_CHECK(view.tooltip == "Pulsa" && view.menu[0].label == "Pulsa");
-    PULSA_CHECK(view.menu.size() == 9);
-    PULSA_CHECK(view.menu[6].separator && view.menu[7].id == "settings" && view.menu[8].id == "quit");
+    PULSA_CHECK(view.tooltip == "Pulsa" && view.menu[0].label == "Pulsa " + std::string{pulsa::kVersion});
+    PULSA_CHECK(view.menu.size() == 10);
+    PULSA_CHECK(view.menu[6].separator && view.menu[7].id == "settings" && view.menu[8].id == "about" &&
+                view.menu[9].id == "quit");
     const MenuItem* home = find_site(view, "home");
     PULSA_CHECK(home && home->switch_state == SwitchState::on && home->id == "close:home" && home->enabled);
     const MenuItem* lab = find_site(view, "lab");
@@ -177,7 +180,7 @@ PULSA_TEST(tray_view_is_closed_only_when_every_site_is) {
 PULSA_TEST(tray_view_shows_a_configuration_error_on_one_line) {
     View view = pulsa::tray::build_view(pulsa::Snapshot{}, {}, "sites.yaml:3: unknown key\nmore detail");
     PULSA_CHECK(view.tooltip == "Pulsa");
-    PULSA_CHECK(view.menu.size() == 5);
+    PULSA_CHECK(view.menu.size() == 6);
     PULSA_CHECK(view.menu[1].label == "Configuration error: sites.yaml:3: unknown key" && !view.menu[1].enabled);
 }
 
@@ -210,6 +213,7 @@ PULSA_TEST(tray_menu_identifiers_round_trip) {
     PULSA_CHECK(!pulsa::tray::parse_action("reload"));
     PULSA_CHECK(pulsa::tray::parse_action("quit") == Action({Verb::quit, {}}));
     PULSA_CHECK(pulsa::tray::parse_action("settings") == Action({Verb::settings, {}}));
+    PULSA_CHECK(pulsa::tray::parse_action("about") == Action({Verb::about, {}}));
     PULSA_CHECK(pulsa::tray::parse_action("accept:team") == Action({Verb::accept, "team"}));
     PULSA_CHECK(!pulsa::tray::parse_action(""));
     PULSA_CHECK(!pulsa::tray::parse_action("open:"));
@@ -312,6 +316,7 @@ PULSA_TEST(tray_controller_checks_at_start_and_runs_menu_actions) {
     PULSA_CHECK(views.wait(switch_is("lab", SwitchState::busy, "Connecting…")).has_value());
     PULSA_CHECK(views.wait(switch_is("lab", SwitchState::on)).has_value());
     PULSA_CHECK(!controller.choose("quit"));  // the backend's to handle
+    PULSA_CHECK(!controller.choose("about"));
     PULSA_CHECK(!controller.choose("settings"));
     PULSA_CHECK(!controller.choose("open:nowhere"));
     PULSA_CHECK(!controller.choose("bogus"));

@@ -648,7 +648,7 @@ The order I propose: the write path and the CLI commands in phase 1, where they 
 - A site of `pulsa.yaml` is listed with the file's name after it, and the form shows it read-only, with a line that says where to change it.
 - A refusal names the field and the step in the form's words, such as "Open sequence, step 2", and puts the focus on that field. It never repeats a value.
 - The sequences stay hidden until "Show the sequences" is ticked, and are hidden again when another site is chosen or one is saved.
-- The tray menu ends with “Settings…” and “Quit”. The tray starts Settings on the same configuration folder and reloads when it ends. On macOS and Linux `SIGUSR1` opens Settings too.
+- The tray menu ends with “Settings…”, “About…” and “Quit”. The tray starts Settings on the same configuration folder and reloads when it ends. On macOS and Linux `SIGUSR1` opens Settings too.
 - The window opens where it was last closed, at the size its form needs. On Windows its position is a value of `HKCU\Software\Pulsa`, and Windows brings it back on screen when that place is on no monitor any more. On macOS AppKit keeps its frame in the program's defaults, under the window's name. On Linux the desktop places it: GTK 4 removed the calls that move a window, `gtk_window_move()` among them, as X11-specific, and gives no replacement (GTK 4 migration guide, section "Adapt to GtkWindow API changes", <https://docs.gtk.org/gtk4/migrating-3to4.html>, read on 2026-12-20). The position is not part of the configuration and never goes into its files.
 - The program keeps no log. On macOS and Linux `--trace FILE` writes the list, the status line and the window's state for the scripted checks; it holds names and status lines and never a value of the form.
 - **Start Pulsa when I sign in** controls the current user's tray at the next desktop login. I read the login entry when Settings opens and apply a change immediately. The checkbox stays independent of unsaved edits and YAML. I hide it for a custom configuration folder so it cannot start the wrong profile.
@@ -687,22 +687,25 @@ Sources: section 1.7, `https://doc.qt.io/qt-6/qsystemtrayicon.html`, `https://ww
 - **Windows.** `Shell_NotifyIcon` version 4, a hidden top-level window, the icon added again on `TaskbarCreated`, and a popup panel with owner-drawn buttons. The icon is identified by window and identifier, not by GUID, until there is a signed installer with a fixed path.
 - **macOS.** Pulsa uses an `NSStatusItem` with a colour image and `LSUIElement`. A transient `NSPopover` anchored to the status item holds the site buttons.
 - **Linux.** Pulsa speaks StatusNotifierItem and dbusmenu directly through sd-bus, with the `org.kde.*` names and registration repeated when the watcher restarts.
-- **One interaction everywhere.** The menu title and tooltip both read “Pulsa”. Each site has one switch. Clicking anywhere on its row requests the action shown. The controller rejects an action that no longer matches an enabled row.
+- **One interaction everywhere.** The menu title shows Pulsa and its version. The tooltip reads “Pulsa”. Each site has one switch. Clicking anywhere on its row requests the action shown. The controller rejects an action that no longer matches an enabled row.
 - **The tray is optional on Linux.** Where no host exists, Pulsa says so and stays usable from the CLI.
 - **Fallback.** If the Linux prototype fails its checks, the Linux backend alone moves to Qt, linked dynamically against the system's Qt.
 
-A typical menu has three sites and two commands.
+A typical menu has three sites and three commands.
 
 ```text
-Pulsa
+Pulsa v1.2.3
 -----------------
 home-ssh    [  ●]
 lab-vpn     [●  ]
 office      [ – ]
 -----------------
 Settings…
+About…
 Quit
 ```
+
+The panel, the Settings title and About use the same build version as `pulsa --version`. A local build without a release version shows “development”. About shows the version, copyright and a link to the project on GitHub. On Linux the GTK helper opens About separately so closing it does not refresh sites.
 
 An off or unconfirmed switch requests Open. An on switch requests Close if the site has a close sequence. After a failed attempt or an unverified send the switch stays neutral. A pending source change disables the affected switches until review.
 

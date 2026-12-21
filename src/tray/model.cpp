@@ -3,6 +3,7 @@
 #include <string>
 
 #include "pulsa/tray.hpp"
+#include "pulsa/version.hpp"
 
 namespace pulsa::tray {
 
@@ -82,7 +83,7 @@ View build_view(const Snapshot& snapshot, const std::vector<Site>& sites, std::s
                 const SourceView& sources) {
     View view;
     view.tooltip = "Pulsa";
-    view.menu.push_back(entry({}, view.tooltip, false));
+    view.menu.push_back(entry({}, kAppTitle, false));
     if (!problem.empty()) {
         view.menu.push_back(entry({}, "Configuration error: " + one_line(problem), false));
     }
@@ -120,6 +121,7 @@ View build_view(const Snapshot& snapshot, const std::vector<Site>& sites, std::s
         view.menu.push_back(entry("accept:" + source, "Accept changes from " + source + "\u2026"));
     }
     view.menu.push_back(entry("settings", "Settings…"));
+    view.menu.push_back(entry("about", "About…"));
     view.menu.push_back(entry("quit", "Quit"));
     return view;
 }
@@ -130,6 +132,9 @@ std::optional<Action> parse_action(std::string_view id) {
     }
     if (id == "settings") {
         return Action{Verb::settings, {}};
+    }
+    if (id == "about") {
+        return Action{Verb::about, {}};
     }
     auto colon = id.find(':');
     if (colon == std::string_view::npos || colon + 1 == id.size()) {

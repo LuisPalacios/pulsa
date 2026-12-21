@@ -34,6 +34,8 @@ On macOS, open Pulsa in Applications or your own Applications folder. On Linux, 
 
 ### Use the tray
 
+Click the tray icon to see the installed version at the top of the panel. The Settings title shows it too. Choose **About…** for the version, copyright and a link to the project on GitHub.
+
 Click the Pulsa icon, then click anywhere on a site's row to open or close it. On Windows and macOS the panel stays open. The switch is muted red when closed and green once a probe confirms access. It moves on a turquoise background while the row shows **Connecting…**, **Disconnecting…** or **Checking…**. Click outside the panel or press Escape to dismiss it.
 
 On Linux the desktop controls the switch appearance and when the menu closes. Pulsa shows progress beside the site name. On all three systems a neutral switch means Pulsa has no confirmed result. A busy site, a pending source change or an open site without a close sequence disables the switch.

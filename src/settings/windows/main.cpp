@@ -12,6 +12,7 @@
 #include "pulsa/paths.hpp"
 #include "pulsa/settings.hpp"
 #include "pulsa/startup.hpp"
+#include "pulsa/version.hpp"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -869,8 +870,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     window_class.lpszClassName = kClassName;
     RegisterClassExW(&window_class);
 
-    HWND hwnd = CreateWindowExW(0, kClassName, kTitle, kWindowStyle | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, nullptr,
-                                nullptr, instance, nullptr);
+    HWND hwnd = CreateWindowExW(0, kClassName, widen(pulsa::kSettingsTitle).c_str(), kWindowStyle | WS_CLIPCHILDREN,
+                                CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, nullptr, nullptr, instance, nullptr);
     if (hwnd == nullptr) {
         return 1;
     }

@@ -322,19 +322,28 @@ int on_settings_ended(sd_event_source* source, const siginfo_t*, void*) {
     return 0;
 }
 
-// Starts pulsa-settings beside this program. A second one hands over to a copy that runs and leaves;
-// each is waited for, and each end reads the configuration again. With a source, it only asks whether
-// to accept that source's change, since the tray itself has no toolkit to ask with.
-void start_settings(const std::string& accept = {}) {
+int on_about_ended(sd_event_source* source, const siginfo_t*, void*) {
+    sd_event_source_disable_unref(source);
+    return 0;
+}
+
+// The tray has no toolkit. Its GTK helper handles Settings, About and source confirmations.
+// Closing About leaves the configuration and the current site states alone.
+void start_settings(const std::string& action) {
     std::error_code error;
     const std::filesystem::path self = std::filesystem::read_symlink("/proc/self/exe", error);
     const std::string program = (self.parent_path() / "pulsa-settings").string();
     const std::string folder = g.folder.string();
-    std::vector<char*> arguments{const_cast<char*>(program.c_str()), const_cast<char*>("--config-dir"),
-                                 const_cast<char*>(folder.c_str())};
-    if (!accept.empty()) {
+    std::vector<char*> arguments{const_cast<char*>(program.c_str())};
+    if (action == "about") {
+        arguments.push_back(const_cast<char*>("--about"));
+    } else {
+        arguments.push_back(const_cast<char*>("--config-dir"));
+        arguments.push_back(const_cast<char*>(folder.c_str()));
+    }
+    if (action.starts_with("accept:")) {
         arguments.push_back(const_cast<char*>("--accept"));
-        arguments.push_back(const_cast<char*>(accept.c_str()));
+        arguments.push_back(const_cast<char*>(action.c_str() + 7));
     }
     arguments.push_back(nullptr);
     // The child starts with no blocked signal: this process blocks the ones its event loop reads.
@@ -351,7 +360,8 @@ void start_settings(const std::string& accept = {}) {
         note(std::format("could not start pulsa-settings: {}", std::strerror(r)));
         return;
     }
-    if (sd_event_add_child(g.event, nullptr, pid, WEXITED, on_settings_ended, nullptr) < 0) {
+    auto ended = action == "about" ? on_about_ended : on_settings_ended;
+    if (sd_event_add_child(g.event, nullptr, pid, WEXITED, ended, nullptr) < 0) {
         note("could not wait for pulsa-settings");
     }
 }
@@ -361,12 +371,8 @@ void choose(std::string action) {
         sd_event_exit(g.event, 0);
         return;
     }
-    if (action == "settings") {
-        start_settings();
-        return;
-    }
-    if (action.starts_with("accept:")) {
-        start_settings(action.substr(7));
+    if (action == "settings" || action == "about" || action.starts_with("accept:")) {
+        start_settings(action);
         return;
     }
     if (g.controller) {

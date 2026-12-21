@@ -238,6 +238,11 @@ $shell = New-Object -ComObject WScript.Shell
 try {
     $env:APPDATA = $profileRoot
     Test-StartupWindow $config {
+        if (Test-Path $cli) {
+            $version = (& $cli --version).Split(' ')[1]
+            $title = [SettingsCheck]::Text($script:window)
+            Expect 'the title shows the CLI version' ($title -ceq "Pulsa $version — Settings") $title
+        }
         Expect 'startup is initially off' ([SettingsCheck]::IsWindowEnabled((Ctl $ID.Startup)) -and !(Test-StartupChecked))
         SetText $ID.Name 'unsaved'
         Invoke-StartupClick

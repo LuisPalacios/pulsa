@@ -306,6 +306,7 @@ bool TrayController::choose(std::string_view id) {
     }
     switch (action->verb) {
         case Verb::settings:
+        case Verb::about:
         case Verb::quit:
         case Verb::accept:
             return false;

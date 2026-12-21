@@ -26,6 +26,7 @@
 
 #include "pulsa/paths.hpp"
 #include "pulsa/tray.hpp"
+#include "pulsa/version.hpp"
 
 namespace {
 
@@ -505,6 +506,26 @@ struct Options {
     }
 }
 
+- (void)openProject:(id)sender {
+    [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:ns(pulsa::kProjectUrl)]];
+}
+
+- (void)showAbout {
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.messageText = ns(pulsa::kAppTitle);
+    alert.informativeText = ns(pulsa::kCopyright);
+    NSButton* link = [NSButton buttonWithTitle:ns(pulsa::kProjectUrl) target:self action:@selector(openProject:)];
+    link.bordered = NO;
+    link.attributedTitle = [[NSAttributedString alloc] initWithString:link.title
+        attributes:@{NSForegroundColorAttributeName: NSColor.linkColor,
+                     NSUnderlineStyleAttributeName: @(NSUnderlineStyleSingle)}];
+    [link sizeToFit];
+    alert.accessoryView = link;
+    [alert addButtonWithTitle:@"OK"];
+    [NSApp activate];
+    [alert runModal];
+}
+
 - (void)choose:(const std::string&)id {
     if (!id.starts_with("open:") && !id.starts_with("close:")) {
         [_panel close];
@@ -515,6 +536,10 @@ struct Options {
     }
     if (id == "settings") {
         [self openSettings];
+        return;
+    }
+    if (id == "about") {
+        [self showAbout];
         return;
     }
     if (id.starts_with("accept:") && _controller != nullptr) {

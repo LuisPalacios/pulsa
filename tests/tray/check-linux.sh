@@ -145,9 +145,10 @@ frame_changed() {
 until_true layout_has $'\tsilent\tTrue\tcheckmark\t0$'
 expect 'the silent site starts off' $?
 layout | sed 's/^/        /'
-[ "$(layout | cut -f2)" = $'Pulsa\n---\nlistening\nsilent\n---\nSettings…\nQuit' ]
+version="$("$cli" --version | awk '{print $2}')"
+[ "$(layout | cut -f2)" = "Pulsa $version"$'\n---\nlistening\nsilent\n---\nSettings…\nAbout…\nQuit' ]
 flat=$?
-expect 'the menu has just a title, one row per site, Settings and Quit' "$flat"
+expect 'the menu shows the CLI version, one row per site, Settings, About and Quit' "$flat"
 layout_has $'\tlistening\tFalse\tcheckmark\t1$'
 expect 'a confirmed site without a close sequence is on and disabled' $?
 

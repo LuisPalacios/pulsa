@@ -12,6 +12,7 @@
 // a member of the core's network state.
 #include "pulsa/paths.hpp"
 #include "pulsa/tray.hpp"
+#include "pulsa/version.hpp"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -22,6 +23,7 @@
 #include <windows.h>
 
 #include "panel.hpp"
+#include <commctrl.h>
 #include <shellapi.h>
 #include <shellscalingapi.h>
 #include <windowsx.h>
@@ -296,6 +298,34 @@ void accept_change(const std::string& source) {
     }
 }
 
+HRESULT CALLBACK about_event(HWND window, UINT event, WPARAM, LPARAM, LONG_PTR) {
+    if (event == TDN_HYPERLINK_CLICKED) {
+        ShellExecuteW(window, L"open", widen(pulsa::kProjectUrl).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    return S_OK;
+}
+
+void show_about() {
+    const auto title = widen(pulsa::kAppTitle);
+    const auto url = widen(pulsa::kProjectUrl);
+    const auto content = widen(pulsa::kCopyright) + L"\n<a href=\"" + url + L"\">" + url + L"</a>";
+    TASKDIALOGCONFIG dialog{};
+    dialog.cbSize = sizeof(dialog);
+    dialog.hwndParent = g.hwnd;
+    dialog.hInstance = GetModuleHandleW(nullptr);
+    dialog.dwFlags = TDF_ENABLE_HYPERLINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT;
+    dialog.dwCommonButtons = TDCBF_OK_BUTTON;
+    dialog.pszWindowTitle = L"About Pulsa";
+    dialog.pszMainIcon = MAKEINTRESOURCEW(1);
+    dialog.pszMainInstruction = title.c_str();
+    dialog.pszContent = content.c_str();
+    dialog.pfCallback = about_event;
+    if (FAILED(TaskDialogIndirect(&dialog, nullptr, nullptr, nullptr))) {
+        const auto text = title + L"\n" + widen(pulsa::kCopyright) + L"\n" + url;
+        MessageBoxW(g.hwnd, text.c_str(), L"About Pulsa", MB_OK);
+    }
+}
+
 void choose(std::string id) {
     if (id == "quit") {
         DestroyWindow(g.hwnd);
@@ -303,6 +333,10 @@ void choose(std::string id) {
     }
     if (id == "settings") {
         start_settings();
+        return;
+    }
+    if (id == "about") {
+        show_about();
         return;
     }
     if (id.starts_with("accept:")) {

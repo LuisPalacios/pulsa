@@ -72,11 +72,11 @@ View build_view(const Snapshot& snapshot, const std::vector<Site>& sites, std::s
                 const SourceView& sources = {});
 
 // What a menu identifier asks for.
-enum class Verb : std::uint8_t { open, close, settings, quit, accept };
+enum class Verb : std::uint8_t { open, close, settings, about, quit, accept };
 
 struct Action {
     Verb verb;
-    std::string site;  // empty for settings and quit; the source's name for accept
+    std::string site;  // empty for settings, about and quit; the source's name for accept
 
     friend bool operator==(const Action&, const Action&) = default;
 };
@@ -109,7 +109,7 @@ public:
     // they have been.
     void reload();
 
-    // Runs the action of a menu identifier. Settings, quit and accept are the backend's: this returns
+    // Runs the action of a menu identifier. Settings, about, quit and accept belong to the backend. This returns
     // false for them, and for an identifier it does not know or a command the core refused. A backend
     // starts pulsa-settings for "settings" and calls reload() when it ends. For "accept" it shows
     // describe_change() in a confirmation and calls accept() on yes.

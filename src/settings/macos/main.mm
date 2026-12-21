@@ -21,6 +21,7 @@
 #include "pulsa/paths.hpp"
 #include "pulsa/settings.hpp"
 #include "pulsa/startup.hpp"
+#include "pulsa/version.hpp"
 
 namespace {
 
@@ -152,6 +153,7 @@ void show_state(NSTableCellView* cell, SiteState state) {
     [self updateStates:nil];
     if (!_trace.empty()) {
         [_window.contentView layoutSubtreeIfNeeded];
+        [self trace:"title: " + str(_window.title)];
         [self trace:_startup ? "startup: visible" : "startup: hidden"];
         if (!_sitePage.hidden && _importPage.hidden) {
             [self trace:"action: " + str(_import.title)];
@@ -440,7 +442,7 @@ void show_state(NSTableCellView* cell, SiteState state) {
                                           styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
                                             backing:NSBackingStoreBuffered
                                               defer:NO];
-    _window.title = @"Pulsa Settings";
+    _window.title = ns(pulsa::kSettingsTitle);
     _window.releasedWhenClosed = NO;
     _window.delegate = self;
     _window.contentView = root;

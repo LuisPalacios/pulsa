@@ -7,5 +7,9 @@ namespace pulsa {
 
 inline constexpr std::string_view kVersion = "@PULSA_VERSION_TEXT@";
 inline constexpr std::string_view kCommit = "@PULSA_COMMIT@";
+inline constexpr char kAppTitle[] = "Pulsa @PULSA_VERSION_TEXT@";
+inline constexpr char kSettingsTitle[] = "Pulsa @PULSA_VERSION_TEXT@ — Settings";
+inline constexpr char kCopyright[] = "(c) Luis Palacios";
+inline constexpr char kProjectUrl[] = "https://github.com/LuisPalacios/pulsa";
 
 }  // namespace pulsa

@@ -26,6 +26,7 @@
 #include "pulsa/settings.hpp"
 #include "pulsa/sources.hpp"
 #include "pulsa/startup.hpp"
+#include "pulsa/version.hpp"
 
 namespace {
 
@@ -761,9 +762,33 @@ void add_startup(GtkBox* root) {
     gtk_box_append(root, row);
 }
 
+void show_about(GtkApplication* app, gpointer) {
+    if (GtkWindow* existing = gtk_application_get_active_window(app)) {
+        gtk_window_present(existing);
+        return;
+    }
+    auto* window = gtk_application_window_new(app);
+    gtk_window_set_title(GTK_WINDOW(window), "About Pulsa");
+    gtk_window_set_icon_name(GTK_WINDOW(window), "pulsa");
+    gtk_window_set_resizable(GTK_WINDOW(window), FALSE);
+    auto* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_set_margin_top(box, 24);
+    gtk_widget_set_margin_bottom(box, 20);
+    gtk_widget_set_margin_start(box, 24);
+    gtk_widget_set_margin_end(box, 24);
+    auto* title = gtk_label_new(pulsa::kAppTitle);
+    gtk_widget_add_css_class(title, "title-2");
+    gtk_box_append(GTK_BOX(box), title);
+    gtk_box_append(GTK_BOX(box), gtk_label_new(pulsa::kCopyright));
+    gtk_box_append(GTK_BOX(box), gtk_link_button_new(pulsa::kProjectUrl));
+    gtk_window_set_child(GTK_WINDOW(window), box);
+    close_on_escape(window);
+    gtk_window_present(GTK_WINDOW(window));
+}
+
 void build_window() {
     g.window = gtk_application_window_new(g.application);
-    gtk_window_set_title(GTK_WINDOW(g.window), "Pulsa settings");
+    gtk_window_set_title(GTK_WINDOW(g.window), pulsa::kSettingsTitle);
     gtk_window_set_resizable(GTK_WINDOW(g.window), FALSE);
     g.pages = gtk_stack_new();
     gtk_stack_set_vhomogeneous(GTK_STACK(g.pages), FALSE);
@@ -856,6 +881,13 @@ void on_shutdown(GApplication*, gpointer) { trace("stop: closed"); }
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view{argv[1]} == "--about") {
+        auto* app = gtk_application_new("io.github.luispalacios.PulsaAbout", G_APPLICATION_DEFAULT_FLAGS);
+        g_signal_connect(app, "activate", G_CALLBACK(show_about), nullptr);
+        const int status = g_application_run(G_APPLICATION(app), 1, argv);
+        g_object_unref(app);
+        return status;
+    }
     g.application = gtk_application_new(kApplicationId, G_APPLICATION_HANDLES_COMMAND_LINE);
     g_signal_connect(g.application, "command-line", G_CALLBACK(on_command_line), nullptr);
     g_signal_connect(g.application, "shutdown", G_CALLBACK(on_shutdown), nullptr);

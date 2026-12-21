@@ -126,6 +126,9 @@ echo '== the settings program by itself'
 start_settings --config-dir "$folder" --trace "$trace"
 has "$trace" '^window: shown '
 expect 'starts from LaunchServices and shows its window' $?
+version="$("$cli" --version | awk '{print $2}')"
+grep -Fxq "title: Pulsa $version — Settings" "$trace"
+expect 'the title shows the CLI version' $?
 grep -q -x -F 'list: home (pulsa.yaml), lab' "$trace"
 expect 'lists both files, the hand-written site marked' $? "$(grep '^list:' "$trace" | head -1)"
 grep -Fxq 'first indicator: Unknown' "$trace"
@@ -188,10 +191,10 @@ open -n -g "$tray" --args --config-dir "$folder" --trace "$tray_trace"
 has "$tray_trace" '^menu-end$'
 expect 'the tray starts' $?
 block="$(awk '/^menu-end/{last=buf; buf=""; next} {buf=buf $0 "\n"} END{printf "%s", last}' "$tray_trace")"
-tail_two="$(printf '%s' "$block" | grep '^menu: ' | tail -2 | tr '\n' '|')"
-two=1
-[ "$tail_two" = 'menu: Settings…|menu: Quit|' ] && two=0
-expect 'its menu ends with Settings and Quit' "$two" "$tail_two"
+commands="$(printf '%s' "$block" | grep '^menu: ' | tail -3 | tr '\n' '|')"
+matches=1
+[ "$commands" = 'menu: Settings…|menu: About…|menu: Quit|' ] && matches=0
+expect 'its menu ends with Settings, About and Quit' "$matches" "$commands"
 
 tpid="$(tray_pid)"
 kill -USR1 "${tpid:?Missing tray process}"

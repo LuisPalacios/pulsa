@@ -12,7 +12,7 @@ if(WIN32)
   add_executable(pulsa-tray WIN32 windows/main.cpp windows/panel.cpp windows/pulsa-tray.manifest)
   target_compile_definitions(pulsa-tray PRIVATE UNICODE _UNICODE)
   # The shell, the window manager, GDI and the scaling API, libraries of the system.
-  target_link_libraries(pulsa-tray PRIVATE pulsa-tray-model pulsa_warnings user32 gdi32 shell32 shcore)
+  target_link_libraries(pulsa-tray PRIVATE pulsa-tray-model pulsa_warnings user32 gdi32 shell32 shcore comctl32)
 endif()
 
 if(APPLE)

@@ -72,7 +72,8 @@ English is the language of code, comments, commit messages, issues, PRs and docu
 - `tests/`: the unit tests, on a small harness of their own, and their synthetic data.
 - `docs/`: documentation. `docs/brief.md` is the founding brief and `docs/design.md` the design document.
 - `prototypes/`: throwaway programs that answer a question of the design document, one folder each. They are not product code and the product never builds on them.
-- `scripts/`: the health check, the local gate, the `gh` account wrapper and their self-tests.
+- `scripts/`: the health check, the local gate, the `gh` account wrapper, packaging, signing, installation and their self-tests.
+- `.github/workflows/release.yml`: tag builds and manual rehearsals. `docs/releasing.md` covers the steps and `allowed_signers` pins the public release key.
 - `.githooks/`: the commit-msg and pre-push hooks.
 - `ai/`: the agent harness masters (entry instructions, rules, context, skills) and the engine that renders them into `.claude/`, `AGENTS.md`, `.codex/` and `.agents/skills/`.
 
@@ -222,7 +223,7 @@ After any change, run the focused tests for what changed. Read `{{CONTEXT}}/test
 
 **Local gate:** `./scripts/gate.sh` checks the committed `HEAD` on three lanes at once: Windows and macOS build and run the unit tests, macOS also runs `./scripts/health.sh`, and Linux runs the lab of `tests/lab/`, the sanitizers and fuzzing of `tests/fuzz/` and the Linux tray and settings window of `tests/tray/` and `tests/settings/`. When every lane passes it records a marker for that commit, and the pre-push hook refuses a push to `main` without one. The hosts come from `.env`, which git ignores (`.env.example` shows the keys). `{{INVOKE}}work-issue` runs the gate before a PR and mirrors its marker as the `local-gate` commit status; `{{INVOKE}}merge-pr` merges only a head whose marker exists in this clone.
 
-**Releases (design section 6.3, phase 5).** Keep the local gate for PRs. Use GitHub Free's standard runners for Windows x64, macOS arm64 and Linux x86_64. Only a `vX.Y.Z` tag push for a commit on `main` can prepare a draft. Manual runs (`workflow_dispatch`) are dry runs. Branch pushes and PRs never trigger the release workflow. I sign the tag and checksums with my local SSH agent before publishing. Never give the workflow my signing key. Consider runners at home only if measured queue delays warrant a change.
+**Releases (design section 6.3).** Keep the local gate for PRs. Use GitHub Free's standard runners for Windows x64, macOS arm64 and Linux x86_64. Only a `vX.Y.Z` tag push for a commit on `main` can prepare a draft. Manual runs (`workflow_dispatch`) are dry runs. Branch pushes and PRs never trigger the release workflow. I use `./scripts/sign-release.sh` to sign the tag and checksums with my local SSH agent and publish the draft. Pushing a tag and publishing a release need separate authorization. Never give the workflow my signing key. Consider runners at home only if measured queue delays warrant a change.
 
 **Pre-push hook:** `.githooks/pre-push` checks every pushed commit for AI attribution, refuses a push to `main` whose commit has no gate marker and, on a branch push, runs the render verification. Reword a rejected message; never use `--no-verify`. Activate the hooks once per clone with `git config core.hooksPath .githooks`.
 

@@ -181,6 +181,15 @@ run_selftest() {
         || { cat "$tmp/githooks.full"; return 1; }
     bash scripts/test-gh-as-owner.sh >"$tmp/gh-as-owner.full" 2>&1 \
         || { cat "$tmp/gh-as-owner.full"; return 1; }
+    bash scripts/test-release.sh >"$tmp/release.full" 2>&1 \
+        || { cat "$tmp/release.full"; return 1; }
+    bash scripts/test-install.sh >"$tmp/install.full" 2>&1 \
+        || { cat "$tmp/install.full"; return 1; }
+    if command -v powershell.exe >/dev/null; then
+        # Windows PowerShell must discover its own modules even when I start Bash from pwsh.
+        env -u PSModulePath -u PSMODULEPATH powershell.exe -NoProfile -File scripts/test-install.ps1 >"$tmp/install-ps.full" 2>&1 \
+            || { cat "$tmp/install-ps.full"; return 1; }
+    fi
 }
 
 run_cpp() {

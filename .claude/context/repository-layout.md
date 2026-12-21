@@ -9,9 +9,12 @@ README.md                 What Pulsa is, its status and how to work on it
 .env.example              The keys of .env, which git ignores: the hosts of the gate's lanes
 LICENSE                   The GNU General Public License, version 3, official text; Pulsa is GPL-3.0-or-later
 NOTICE                    The third-party code compiled into Pulsa: origin, pinned commit and license text
+allowed_signers           The public key for the pulsa-release SSH namespace
+.github/workflows/release.yml  Hosted tag builds, manual rehearsals, queue times and draft creation
 CMakeLists.txt            The build: C++23, static third-party code, the core, the CLI, the tray and the tests
 cmake/
   PulsaWarnings.cmake     The warnings of Pulsa's own targets, as errors
+  build-id.cpp.in         Keeps the version and full commit ID in each program
   PulsaVersion.cmake      Stamps the version and the commit into version.hpp
   PulsaDependencies.cmake Third-party code at its pinned commit: yaml-cpp
 schema/
@@ -79,6 +82,7 @@ tests/
   fuzz/                   fuzz.sh and its Containerfile: the unit tests under ASan and UBSan, and the libFuzzer target of the configuration with its seeds and dictionary
 docs/
   brief.md                The founding brief, in Spanish: purpose, the two reference servers and what the design document must deliver
+  releasing.md            Rehearsal, tag, local signature and recovery
   design.md               The design document, approved: sources, threat model, architecture, tray and schema, proof plan, phases and the decisions taken
 prototypes/               Throwaway programs that answer a question of the design document; never product code
   build-matrix/           The build matrix of phase 0: one C++23 probe per feature, CMakeLists.txt, check.ps1 and check.sh, and yaml-cpp at a pinned commit in a Containerfile
@@ -90,6 +94,14 @@ prototypes/               Throwaway programs that answer a question of the desig
   tray-linux/             The Linux tray prototype, on sd-bus: main.cpp, build.sh, the scripted checks in check.sh and a README with the manual ones
   settings-linux/         The Linux settings prototype, on GTK 4, started from the tray one: main.cpp, build.sh, the scripted checks in check.sh, a Containerfile to run them with no desktop and a README with the manual ones
 scripts/
+  Containerfile.release   Pinned Linux release base and build tools
+  release-linux.sh        Builds a committed archive in the release container
+  package-*               Package checks for Windows, macOS and Linux
+  draft-release.cjs       Assembles a draft from three workflow artifacts
+  sign-release.sh         Checks the draft against the run, signs locally and publishes
+  install.sh, install.ps1 Per-user installation after signature and checksum verification
+  test-release.sh         Offline draft and signing checks
+  test-install.*          Installer checks with disposable keys and temporary directories
   health.sh               Every checker the repository has, read-only
   gate.sh                 The local gate: the committed HEAD on the win, mac and linux lanes, and a marker when all pass
   gate-lane.sh            One lane, run inside a clean copy of the commit

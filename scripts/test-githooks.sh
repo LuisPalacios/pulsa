@@ -115,6 +115,33 @@ if ! git push -q origin HEAD:refs/heads/main >"$fixture/out" 2>&1; then
     fail "pre-push refused main with a gate marker: $(cat "$fixture/out")"
 fi
 
+# I push only to the fixture's bare repository. The remote name of a tag
+# determines whether it starts a release, even with an explicit refspec.
+reject_release() {
+    if git push -q origin "$1" >"$fixture/out" 2>&1; then
+        fail "pre-push accepted $1"
+    elif ! grep -Fq "$2" "$fixture/out"; then
+        fail "expected '$2' for $1: $(cat "$fixture/out")"
+    fi
+}
+reject_release HEAD:refs/tags/v1.2-rc 'expected vX.Y.Z'
+git tag v1.2.2 'HEAD^{tree}'
+reject_release v1.2.2 'must point to a commit'
+git tag v1.2.3 HEAD~1
+git tag -a -m 'Release' v1.2.4 HEAD~1
+reject_release v1.2.3 'has not passed ./scripts/gate.sh'
+reject_release v1.2.4 'has not passed ./scripts/gate.sh'
+echo "test marker" >"$(git rev-parse --git-common-dir)/pulsa-gate/$(git rev-parse HEAD~1)"
+if ! git push -q origin v1.2.3 v1.2.4 >"$fixture/out" 2>&1; then
+    fail "pre-push refused gated releases on main: $(cat "$fixture/out")"
+fi
+if ! git push -q origin :refs/tags/v1.2.3 >"$fixture/out" 2>&1; then
+    fail "pre-push refused a tag deletion: $(cat "$fixture/out")"
+fi
+git commit -q --allow-empty -m 'Work outside the remote main branch'
+echo "test marker" >"$(git rev-parse --git-common-dir)/pulsa-gate/$(git rev-parse HEAD)"
+reject_release HEAD:refs/tags/v2.0.0 'fetch <remote> main'
+
 if [[ $failures -gt 0 ]]; then
     printf '%d githooks check(s) failed\n' "$failures"
     exit 1

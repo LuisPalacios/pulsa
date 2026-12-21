@@ -10,6 +10,7 @@
 # - Tag-only pushes and branch deletions skip the light check.
 # - A push to main needs the marker that ./scripts/gate.sh records when
 #   every lane passed on that exact commit (design, section 6.3).
+# - A release tag needs the marker for its commit, already on remote main.
 #
 # Setup (one time):
 #   git config core.hooksPath .githooks
@@ -56,6 +57,22 @@ markers="$(git rev-parse --git-common-dir)/pulsa-gate"
 while read -r local_ref local_sha remote_ref _; do
     [ "$local_sha" = "$zero" ] && continue   # branch or tag deletion
     check_attribution "$local_ref" "$local_sha"
+    if [[ $remote_ref == refs/tags/v* ]]; then
+        tag="${remote_ref#refs/tags/}"
+        if [[ ! $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "pre-push: $tag: expected vX.Y.Z"
+            blocked=true
+        elif ! commit="$(git rev-parse --verify --quiet "$local_sha^{commit}")"; then
+            echo "pre-push: $tag must point to a commit"
+            blocked=true
+        elif ! git merge-base --is-ancestor "$commit" "refs/remotes/$remote/main" 2>/dev/null; then
+            echo "pre-push: $tag must already be on the remote main branch. Fetch it first (git fetch <remote> main)"
+            blocked=true
+        elif [ ! -f "$markers/$commit" ]; then
+            echo "pre-push: $tag: commit ${commit:0:12} has not passed ./scripts/gate.sh; run it on that commit first"
+            blocked=true
+        fi
+    fi
     if [ "$remote_ref" = refs/heads/main ] && [ ! -f "$markers/$local_sha" ]; then
         echo "pre-push: main: commit ${local_sha:0:12} has not passed ./scripts/gate.sh; run it on that commit first"
         blocked=true

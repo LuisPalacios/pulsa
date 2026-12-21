@@ -7,8 +7,8 @@
 // - The controller calls the presenter on the core's thread: the view is copied to the main queue.
 // - SIGHUP reloads the configuration and SIGTERM quits, as the menu entries do; SIGUSR1 opens the
 //   settings window, as "Settings" does.
-// - "Settings" opens pulsa-settings.app beside this bundle on the same folder, and the configuration is
-//   read again when that application ends.
+// - "Settings" opens the bundled helper (a sibling in the build tree) on the same configuration
+//   folder. I read the configuration again when that application ends.
 // - --trace FILE writes the menu as it is built, one entry per line, for scripted checks.
 #import <AppKit/AppKit.h>
 
@@ -184,8 +184,13 @@ struct Options {
 
 // LaunchServices runs one copy of the bundle: asked again, it brings the open window forward.
 - (void)openSettings {
-    NSURL* settings = [NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent
-        URLByAppendingPathComponent:@"pulsa-settings.app"];
+    NSBundle* bundle = NSBundle.mainBundle;
+    NSURL* folder = bundle.bundleURL.URLByDeletingLastPathComponent;
+    // A packaged app must never fall back to a helper outside its signed bundle.
+    if ([[bundle objectForInfoDictionaryKey:@"PulsaBundledSettings"] boolValue]) {
+        folder = [bundle.bundleURL URLByAppendingPathComponent:@"Contents/Helpers"];
+    }
+    NSURL* settings = [folder URLByAppendingPathComponent:@"pulsa-settings.app"];
     NSWorkspaceOpenConfiguration* configuration = [NSWorkspaceOpenConfiguration configuration];
     configuration.arguments = @[ @"--config-dir", ns(_folder.string()) ];
     configuration.activates = YES;

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Pulsa
+Comment=Manage port knocking sites from the system tray
+Exec=pulsa-tray
+Icon=pulsa
+Terminal=false
+Categories=Network;

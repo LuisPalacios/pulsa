@@ -6,7 +6,37 @@ Pulsa comes from the Latin _pulsare_, to knock on a door. In Spanish it is also 
 
 ## Status
 
-Pulsa has an approved design and the code of its first phase: a core that loads the configuration, knocks and confirms with a probe, and a CLI over it. The tray runs on Windows, macOS and Linux, with a settings window that adds, edits and removes sites. Sites can also come from a file in a private GitHub repository, read through the `gh` session of the PC, with a cache for offline use and a review of any change to a known site. Adding one takes the `gh` account and the link to the file: `pulsa source add <account> <link>`, or the Sources section of the settings window, which reads the file at once and says whether it worked. There are no releases yet, and nothing to install. [The founding brief](docs/brief.md) (in Spanish) says what the project is, and [the design document](docs/design.md) answers it; I approved it on 2026-12-19.
+Pulsa has an approved design and the code of its first phase: a core that loads the configuration, knocks and confirms with a probe, and a CLI over it. The tray runs on Windows, macOS and Linux, with a settings window that adds, edits and removes sites. Sites can also come from a file in a private GitHub repository, read through the `gh` session of the PC, with a cache for offline use and a review of any change to a known site. Adding one takes the `gh` account and the link to the file: `pulsa source add <account> <link>`, or the Sources section of the settings window, which reads the file at once and says whether it worked.
+
+[The founding brief](docs/brief.md) (in Spanish) says what the project is, and [the design document](docs/design.md) answers it. I approved it on 2026-12-19.
+
+## Install
+
+Check [Releases](https://github.com/LuisPalacios/pulsa/releases) first. These commands require a published release with `checksums.sha256.sig`. Until then, build from source as described below.
+
+The installers run as your user. Review the [Bash script](scripts/install.sh) or [PowerShell script](scripts/install.ps1) before running it. Each uses OpenSSH with `ssh-keygen -Y verify` to check the release signature and then checks the package hash before extraction.
+
+### Windows x64
+
+```powershell
+irm https://raw.githubusercontent.com/LuisPalacios/pulsa/main/scripts/install.ps1 | iex
+```
+
+Open Pulsa from the Start menu. The programs live in `%LOCALAPPDATA%\Programs\Pulsa`.
+
+### macOS on Apple silicon and Linux x86_64
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/LuisPalacios/pulsa/main/scripts/install.sh)
+```
+
+On macOS, open Pulsa in Applications or your own Applications folder. On Linux, open Pulsa in the desktop menu. I test against Ubuntu 24.04 with libsystemd for the tray and GTK 4 for Settings. Add `~/.local/bin` to your shell's `PATH` for the CLI.
+
+### Updates and manual downloads
+
+Quit Pulsa and rerun the installer to update. With a saved script, pass `--version v1.2.3` to select a version, `--autostart` to enable startup at login or `--uninstall` alone to remove the programs and keep your configuration. Startup at login defaults to off.
+
+I sign the release manifest with SSH. The first builds have no Windows publisher certificate or Apple notarization. For a manual download, [verify the signature and checksums](docs/releasing.md#verify-a-download) first. On Windows, extract the ZIP and open `pulsa-tray.exe`. If SmartScreen warns, review the file under **More info** before choosing **Run anyway**. On macOS, move `Pulsa.app` to Applications and open it. If macOS blocks it, review the entry in **System Settings → Privacy & Security** before choosing **Open Anyway**.
 
 ## What it will do
 

@@ -1,0 +1,9 @@
+// I keep this string in the binary even when the linker discards unused data.
+extern "C" {
+#ifdef _MSC_VER
+#pragma comment(linker, "/include:pulsa_build_id")
+#else
+[[gnu::used]]
+#endif
+extern const char pulsa_build_id[] = "Pulsa @PULSA_VERSION_TEXT@ @PULSA_COMMIT@";
+}

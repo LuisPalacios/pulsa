@@ -33,6 +33,14 @@ add_subdirectory(src/cli)
 add_subdirectory(src/tray)
 add_subdirectory(src/settings)
 
+# Keep the full build identity in each executable, including the two GUI programs.
+configure_file(cmake/build-id.cpp.in "${CMAKE_BINARY_DIR}/generated/build-id.cpp" @ONLY)
+foreach(program IN ITEMS pulsa pulsa-tray pulsa-settings)
+  if(TARGET ${program})
+    target_sources(${program} PRIVATE "${CMAKE_BINARY_DIR}/generated/build-id.cpp")
+  endif()
+endforeach()
+
 if(PULSA_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)

@@ -3,9 +3,11 @@
 
 set(PULSA_VERSION "" CACHE STRING "Release version, such as v1.0.0; empty for a development build")
 
-find_package(Git QUIET)
-set(PULSA_COMMIT "unknown")
-if(GIT_FOUND)
+# The Linux release container builds an archive without .git. Its caller supplies HEAD.
+if(NOT DEFINED PULSA_COMMIT)
+  find_package(Git QUIET)
+endif()
+if(NOT DEFINED PULSA_COMMIT AND GIT_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
   execute_process(
     COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -18,7 +20,21 @@ if(GIT_FOUND)
   endif()
 endif()
 
+if(DEFINED PULSA_COMMIT)
+  string(LENGTH "${PULSA_COMMIT}" commit_length)
+  if(NOT commit_length EQUAL 40 OR NOT PULSA_COMMIT MATCHES "^[0-9a-f]+$")
+    message(FATAL_ERROR "PULSA_COMMIT must be a full Git commit ID")
+  endif()
+elseif(PULSA_VERSION)
+  message(FATAL_ERROR "A release needs a Git checkout or -DPULSA_COMMIT=<full commit ID>")
+else()
+  set(PULSA_COMMIT "unknown")
+endif()
+
 if(PULSA_VERSION)
+  if(NOT PULSA_VERSION MATCHES "^v[0-9]+[.][0-9]+[.][0-9]+$")
+    message(FATAL_ERROR "PULSA_VERSION must have the form vX.Y.Z")
+  endif()
   set(PULSA_VERSION_TEXT "${PULSA_VERSION}")
 else()
   set(PULSA_VERSION_TEXT "development")

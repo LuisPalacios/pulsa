@@ -1,0 +1,23 @@
+# Ubuntu 24.04 amd64. I build and test against this desktop and C++ runtime.
+FROM ubuntu:24.04@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a AS build
+
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      g++-14 cmake ninja-build git ca-certificates pkg-config libsystemd-dev libgtk-4-dev \
+      dbus dbus-bin systemd python3 netcat-openbsd procps desktop-file-utils \
+      xvfb xauth openbox xdotool adwaita-icon-theme fonts-cantarell \
+ && ln -s /usr/bin/g++-14 /usr/local/bin/g++ \
+ && rm -rf /var/lib/apt/lists/*
+
+USER ubuntu
+WORKDIR /home/ubuntu
+COPY --chown=ubuntu:ubuntu . src/
+ARG VERSION
+ARG COMMIT
+RUN cmake -S src -B build -G Ninja -DCMAKE_CXX_COMPILER=g++-14 -DCMAKE_BUILD_TYPE=Release \
+      -DPULSA_VERSION="$VERSION" -DPULSA_COMMIT="$COMMIT" \
+ && cmake --build build --parallel 4
+RUN --network=none bash src/scripts/package-linux.sh "$VERSION" "$COMMIT"
+
+FROM scratch
+COPY --from=build /home/ubuntu/pulsa-linux-x86_64.tar.gz /

@@ -984,7 +984,7 @@ Each phase is a work unit with its task issues, and each ends with `./scripts/he
 - **Phase 2: tray.** The three backends on the chosen technology and the network monitor, wired to the core. The window that manages sites, in the form decision 12 gives it.
 - **Phase 3: remote configuration.** GitHub sources through `gh`, the cache, the review of changes. Built (section 3.6); a real reading of a private repository waits for its manual check.
 - **Phase 4: second mode.** The protocol chosen in decision 4, checked against its published test vectors and its reference server.
-- **Phase 5. Releases.** I will implement the tag and manual release workflow, packaging, local SSH signing, publication and the install scripts of section 6.3. I will check each installation on a clean machine and measure runner queue times.
+- **Phase 5. Releases.** Section 6.3 covers the workflow, packages, local signature and installers. I still need to rehearse on hosted runners, measure queue times and check each installation on a clean machine.
 
 ### 6.2 Decisions that are mine
 
@@ -1037,7 +1037,7 @@ On 2026-12-19 I recorded [Apple's membership fee](https://developer.apple.com/su
 
 ### 6.3 Local merge gate and release builds on GitHub
 
-**Decided on 2026-12-21.** I keep the local gate for merges. In phase 5 I will use GitHub Actions to build the three release packages and prepare a draft. I sign and publish from my own machine. Each system gets a one-line install.
+**Decided on 2026-12-21.** I keep the local gate for merges. I use [the release workflow](releasing.md) to build the three release packages and prepare a draft. I sign and publish from my own machine. Each system gets a one-line install.
 
 #### Before a merge
 
@@ -1059,9 +1059,9 @@ Three jobs build in parallel from clean checkouts of the same commit. I use MSVC
 
 Each job builds in Release mode, runs CTest and checks the contents of the extracted package. All three programs must be present. On macOS I check that the tray can open the bundled settings app. On Linux I check that the build included the tray and settings even though CMake can omit them when desktop libraries are missing.
 
-In phase 5 I will select the oldest supported Linux base by building and running the settings program against its GTK 4. I will check the glibc and libstdc++ requirements of all three programs on that base. The tray also needs libsystemd.
+I use the Ubuntu 24.04 image pinned in `scripts/Containerfile.release` as the Linux baseline. In that container I run the extracted settings program against GTK 4 and check all three programs for missing symbols and requirements above glibc 2.39 or GLIBCXX_3.4.33. The tray also needs libsystemd.
 
-Only a successful tag run with all three packages can create a **draft**. Only the job that assembles the draft gets `contents: write`. It uploads the packages and one `checksums.sha256`. A failed job leaves nothing public. A rerun must preserve any signed draft or published release.
+Only a successful tag run with all three packages can create a **draft**. Only the job that assembles the draft gets `contents: write`. It uploads the packages and one `checksums.sha256`. A failed job cannot publish a release. Workflow artifacts are available separately for seven days. A rerun must preserve any signed draft or published release.
 
 #### Local signature and publication
 
@@ -1093,7 +1093,7 @@ I keep the package names fixed so the install scripts can find them.
 
 I defer Windows on ARM and Linux on ARM until I can test each on hardware of my own.
 
-**One-line installation.** In phase 5 I will serve one script for macOS and Linux and one for Windows from `main`. These are the planned commands.
+**One-line installation.** Once I publish the first signed release, I can install it with the script for my platform from `main`.
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/LuisPalacios/pulsa/main/scripts/install.sh)
@@ -1176,7 +1176,7 @@ Everything below was not checked in a source, or was only derived.
 
 - C++23 beyond the 27 features of section 4.5, and on compilers other than the four rows measured there.
 - The `sch_netem` module on the machine that runs the gate's Linux lane.
-- The phase 5 workflow, the full draft-to-publication process and the one-line installs on clean machines.
+- A run on GitHub-hosted machines, live draft creation and publication with my personal signature, queue times and one-line installs on clean machines.
 - Pulsa's queue and build times on hosted runners, and whether the machines at home would improve them. I have yet to test the toolchain inside the Windows VM.
 - `ssh-keygen -Y verify` in the OpenSSH that ships with each Windows edition, and `irm | iex` in Windows PowerShell 5.1.
 - Which old Linux distribution carries a GTK 4 that the settings program builds against.

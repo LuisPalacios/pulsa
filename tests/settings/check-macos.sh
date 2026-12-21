@@ -10,13 +10,20 @@
 # while it runs. A real click, the keyboard and dark mode stay manual.
 #
 # Usage: tests/settings/check-macos.sh [BUILD_DIR]   (default: build/health)
+#        tests/settings/check-macos.sh --package /path/to/Pulsa.app   (only the tray launch)
 set -u
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 build="${1:-$root/build/health}"
-settings="$build/src/tray/pulsa-settings.app"
-tray="$build/src/tray/pulsa-tray.app"
-cli="$build/src/cli/pulsa"
+if [[ "$build" == --package ]]; then
+  tray="${2:?Expected the extracted Pulsa.app}"
+  settings="$tray/Contents/Helpers/pulsa-settings.app"
+  cli="$tray/Contents/MacOS/pulsa"
+else
+  settings="$build/src/tray/pulsa-settings.app"
+  tray="$build/src/tray/pulsa-tray.app"
+  cli="$build/src/cli/pulsa"
+fi
 for path in "$settings/Contents/MacOS/pulsa-settings" "$tray/Contents/MacOS/pulsa-tray" "$cli"; do
   [ -x "$path" ] || { echo "build it first: $path is missing"; exit 2; }
 done
@@ -32,7 +39,7 @@ saved_frame="$(defaults read "$domain" "$frame_key" 2>/dev/null)"
 had_frame=$?
 defaults delete "$domain" "$frame_key" >/dev/null 2>&1
 
-work="$(mktemp -d)"
+work="$(mktemp -d)" || exit 1
 folder="$work/config"
 trace="$work/settings.log"
 tray_trace="$work/tray.log"
@@ -59,7 +66,7 @@ has() { # file, extended regular expression, tries of 0.1 s
   done
   return 1
 }
-settings_pids() { pgrep -x pulsa-settings; }
+settings_pids() { pgrep -f "pulsa-settings --config-dir $folder"; }
 tray_pid() { pgrep -f "pulsa-tray --config-dir $folder" | head -1; }
 gone() { # a command that prints pids; waits until it prints none
   for _ in $(seq 1 50); do
@@ -80,6 +87,26 @@ cleanup() {
   [ -n "$work" ] && [ -d "$work" ] && rm -rf "$work"
 }
 trap cleanup EXIT
+
+if [[ "$build" == --package ]]; then
+  # Exercise the copy in the extracted ZIP with a blank configuration, without any sites.
+  mkdir "$folder" || exit 1
+  open -n -g "$tray" --args --config-dir "$folder" --trace "$tray_trace" || exit 1
+  has "$tray_trace" '^menu-end$' || { echo "Packaged tray did not start"; exit 1; }
+  tpid="$(tray_pid)"
+  kill -USR1 "${tpid:?Missing packaged tray process}" || exit 1
+  has "$tray_trace" '^settings: started$' || { echo "Tray could not start Settings"; exit 1; }
+  spid="$(settings_pids | head -1)"
+  ps -ww -o args= -p "${spid:?Missing settings process}" |
+    grep -Fq -- "$settings/Contents/MacOS/pulsa-settings --config-dir $folder" ||
+    { echo "Expected the embedded settings app with the tray's configuration"; exit 1; }
+  kill -TERM "$spid" || exit 1
+  has "$tray_trace" '^settings: ended$' || { echo "Tray did not see Settings exit"; exit 1; }
+  kill -TERM "$tpid" || exit 1
+  gone tray_pid || exit 1
+  echo "PASS  The packaged tray started the embedded settings app."
+  exit 0
+fi
 
 # A hand-written site and one of Pulsa's own. Invented values only.
 mkdir -p "$folder"
@@ -122,7 +149,7 @@ one=1
 [ "$(settings_pids | wc -l | tr -d ' ')" = 1 ] && one=0
 expect 'and one process is left' "$one"
 
-kill -TERM "${pid:-0}"
+kill -TERM "${pid:?Missing settings process}"
 gone settings_pids
 expect 'SIGTERM ends it' $?
 
@@ -156,7 +183,7 @@ three=1
 expect 'its menu has Settings before Reload and Quit' "$three" "$tail_three"
 
 tpid="$(tray_pid)"
-kill -USR1 "${tpid:-0}"
+kill -USR1 "${tpid:?Missing tray process}"
 has "$tray_trace" '^settings: started$'
 expect 'SIGUSR1 does what Settings does: it opens the settings application' $?
 spid="$(settings_pids | head -1)"
@@ -167,13 +194,13 @@ expect "as an application of its own, on the tray's folder" $?
 sleep 1
 if grep -q '^menu: later' "$tray_trace"; then early=1; else early=0; fi
 expect 'the tray shows no edit while the window is open' "$early"
-kill -TERM "${spid:-0}"
+kill -TERM "${spid:?Missing settings process}"
 has "$tray_trace" '^settings: ended$'
 expect 'the tray hears that it ended' $?
 has "$tray_trace" '^menu: later: unknown'
 expect 'and reads the configuration again' $? "$(grep '^menu: later' "$tray_trace" | tail -1)"
 
-kill -TERM "${tpid:-0}"
+kill -TERM "$tpid"
 gone tray_pid
 expect 'SIGTERM ends the tray' $?
 

@@ -646,6 +646,10 @@ The order I propose: the write path and the CLI commands in phase 1, where they 
 - The tray's menu gets "Settings…" before "Reload configuration". The tray starts the program from its own folder, beside it, with `--config-dir` set to its folder, and reloads when it ends. On macOS and Linux `SIGUSR1` does what the entry does.
 - The window opens where it was last closed, at the size its form needs. On Windows its position is a value of `HKCU\Software\Pulsa`, and Windows brings it back on screen when that place is on no monitor any more. On macOS AppKit keeps its frame in the program's defaults, under the window's name. On Linux the desktop places it: GTK 4 removed the calls that move a window, `gtk_window_move()` among them, as X11-specific, and gives no replacement (GTK 4 migration guide, section "Adapt to GtkWindow API changes", <https://docs.gtk.org/gtk4/migrating-3to4.html>, read on 2026-12-20). The position is not part of the configuration and never goes into its files.
 - The program keeps no log. On macOS and Linux `--trace FILE` writes the list, the status line and the window's state for the scripted checks; it holds names and status lines and never a value of the form.
+- **Start Pulsa when I sign in** controls the current user's tray at the next desktop login. I read the login entry when Settings opens and apply a change immediately. The checkbox stays independent of unsaved edits and YAML. I disable it for a custom configuration folder so it cannot start the wrong profile.
+- I use the installer's Windows Startup shortcut, macOS LaunchAgent or Linux XDG autostart entry. I check the target or ownership before removal. On macOS and Linux I also update the installer receipt when present. I keep an unrelated file and report the conflict. A desktop policy can still prevent startup.
+
+I checked [Windows shell links](https://learn.microsoft.com/en-us/windows/win32/shell/links), [Apple's user agents](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html), [XDG autostart](https://specifications.freedesktop.org/autostart/latest/) and [desktop command quoting](https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html) on 2026-12-21.
 
 **Observed** on 2026-12-19, on a throwaway folder with a hand-written site and invented values:
 
@@ -1110,7 +1114,9 @@ irm https://raw.githubusercontent.com/LuisPalacios/pulsa/main/scripts/install.ps
   - Linux: `~/.local/bin/`, with a desktop entry in `~/.local/share/applications/`. When GTK 4 is missing, the Linux script says that the settings program needs it and installs no package itself.
 - **Unsigned builds** (decision 8). Once the signature has passed, the script removes the download mark: the quarantine attribute on macOS, the mark of the web on Windows. A user who downloads a zip by hand allows the application as the README explains.
 - **Options:** `--version <tag>` for a release other than the latest, `--autostart` to start the tray at login (off by default), and `--uninstall`.
-- **No updater in the first version.** Pulsa makes no network call of its own beyond knocks, probes and `gh`, and an updater would add one. Running the install line again updates.
+- **Updates on demand.** I run the install command again. I verify the download and stage the replacement before asking a running tray to quit. I leave an identical installation running and preserve the login preference. If Settings is open I ask the user to finish editing before replacing the program. I restart the tray only if it was running. Pulsa itself makes no update requests.
+
+On Windows I check the [process](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-process) and [window owner](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid) before asking the tray to quit with [WM_CLOSE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-close). On Linux I check the [executable](https://man7.org/linux/man-pages/man5/proc_pid_exe.5.html) before sending [SIGTERM](https://man7.org/linux/man-pages/man7/signal.7.html). On macOS I tested the executable path reported by `ps` with a temporary process. I checked these sources and the process lookup on 2026-12-21.
 
 ## 7. Not verified
 

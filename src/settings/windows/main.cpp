@@ -11,6 +11,7 @@
 // Pulsa's headers come first, as in the tray: the shell's headers define `interface` as a macro.
 #include "pulsa/paths.hpp"
 #include "pulsa/settings.hpp"
+#include "pulsa/startup.hpp"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -59,12 +60,14 @@ constexpr int kIdSources = 140;
 constexpr int kIdNewSource = 141;
 constexpr int kIdRemoveSource = 142;
 constexpr int kIdSourceStatus = 143;
+constexpr int kIdStartup = 150;
+constexpr int kIdStartupStatus = 151;
 // Sent by the thread that checked a source; lparam owns a SourceCheck.
 constexpr UINT kMsgSourceChecked = WM_APP + 1;
 constexpr int kNoId = -1;
 
 constexpr int kClientWidth = 860;
-constexpr int kClientHeight = 486;
+constexpr int kClientHeight = 532;
 constexpr DWORD kWindowStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
 
 // The form, in the order of the Tab key. Positions are for 96 dpi and are scaled.
@@ -77,7 +80,7 @@ struct Control {
     int x, y, width, height;
 };
 
-constexpr std::array<Control, 28> kControls{{
+constexpr std::array<Control, 31> kControls{{
     {kIdList, L"LISTBOX", L"", WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, WS_EX_CLIENTEDGE, 12, 12, 250, 258},
     {kIdAdd, L"BUTTON", L"&Add", WS_TABSTOP | BS_PUSHBUTTON, 0, 12, 280, 90, 28},
     {kIdRemove, L"BUTTON", L"&Remove", WS_TABSTOP | BS_PUSHBUTTON, 0, 112, 280, 90, 28},
@@ -107,6 +110,9 @@ constexpr std::array<Control, 28> kControls{{
     {kIdLink, L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, 390, 384, 458, 24},
     {kIdSourceStatus, L"STATIC", L"", SS_LEFT | SS_NOPREFIX, 0, 278, 412, 476, 62},
     {kIdSaveSource, L"BUTTON", L"Save so&urce", WS_TABSTOP | BS_PUSHBUTTON, 0, 760, 446, 88, 28},
+    {kNoId, L"STATIC", L"", SS_ETCHEDHORZ, 0, 12, 486, 836, 2},
+    {kIdStartup, L"BUTTON", L"Start Pulsa when I sign &in", WS_TABSTOP | BS_AUTOCHECKBOX, 0, 12, 498, 250, 22},
+    {kIdStartupStatus, L"STATIC", L"", SS_LEFT | SS_NOPREFIX | SS_CENTERIMAGE, 0, 278, 498, 570, 22},
 }};
 
 struct App {
@@ -156,6 +162,17 @@ std::string get_text(int id) {
 }
 
 void set_text(int id, std::string_view text) { SetWindowTextW(control(id), widen(text).c_str()); }
+
+void refresh_startup(std::optional<bool> enable = std::nullopt) {
+    auto state = pulsa::settings::startup(g.editor->folder(), enable);
+    set_text(kIdStartupStatus, state ? "" : state.error());
+    if (!state && enable.has_value()) {
+        // A failed change must not leave the checkbox in the requested state.
+        state = pulsa::settings::startup(g.editor->folder());
+    }
+    SendMessageW(control(kIdStartup), BM_SETCHECK, state.value_or(false) ? BST_CHECKED : BST_UNCHECKED, 0);
+    EnableWindow(control(kIdStartup), state.has_value());
+}
 
 void show_sequences(bool show) {
     for (int id : {kIdOpen, kIdClose}) {
@@ -381,6 +398,11 @@ void on_command(int id, int notification) {
         case kIdShow:
             show_sequences(SendMessageW(control(kIdShow), BM_GETCHECK, 0, 0) == BST_CHECKED);
             return;
+        case kIdStartup:
+            if (notification == BN_CLICKED && IsWindowEnabled(control(kIdStartup))) {
+                refresh_startup(SendMessageW(control(kIdStartup), BM_GETCHECK, 0, 0) == BST_CHECKED);
+            }
+            return;
         case IDOK:
             // Enter adds the source when the focus is in its row, and saves the site anywhere else.
             if (GetFocus() == control(kIdAccount) || GetFocus() == control(kIdLink)) {
@@ -485,6 +507,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             load_form(std::nullopt);
             fill_sources(std::nullopt);
             load_source(std::nullopt);
+            refresh_startup();
             if (problem) {
                 set_text(kIdStatus, "The configuration has an error: " + *problem);
             }
@@ -512,6 +535,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
                 if (focus != nullptr && IsChild(hwnd, focus)) {
                     g.last_focus = focus;
                 }
+            } else {
+                refresh_startup();
             }
             return 0;
         case WM_SETFOCUS:

@@ -19,6 +19,30 @@ for name in pulsa pulsa-tray pulsa-settings; do
     printf '#!/bin/sh\necho fixture\n' >"files/$name"
     chmod +x "files/$name"
 done
+# A native stand-in gives /proc and ps the actual executable rather than the shell.
+# I keep all its files under the temporary home. Removing the fixture ends it too.
+live=false
+if [[ "$host" == Linux || "$host" == Darwin ]] && command -v cc >/dev/null; then
+    live=true
+    cc -x c - -o files/pulsa-tray <<'EOF'
+#include <stdio.h>
+#include <stdlib.h>
+#include <signal.h>
+#include <unistd.h>
+static void quit(int sig) { (void)sig; _exit(0); }
+int main(void) {
+    signal(SIGTERM, quit);
+    if (chdir(getenv("FIXTURE"))) return 1;
+    FILE *f = fopen("starts", "a");
+    if (!f) return 1;
+    fprintf(f, "%d\n", (int)getpid());
+    fclose(f);
+    for (int i = 0; i < 600 && access("starts", F_OK) == 0; i++) usleep(100000);
+    return 0;
+}
+EOF
+    cp files/pulsa-tray files/pulsa-settings
+fi
 printf '[Desktop Entry]\nExec=pulsa-tray\nIcon=pulsa\n' >files/pulsa.desktop
 echo icon >files/pulsa.svg
 asset=pulsa-linux-x86_64.tar.gz
@@ -62,6 +86,41 @@ refuse() {
 }
 
 checksum() { printf '%s  %s\n' "$(sha256sum <"$asset" | awk '{print $1}')" "$asset" >checksums.sha256; }
+
+wait_starts() {
+    local i
+    for ((i = 0; i < 50; i++)); do
+        if [[ -f starts && $(wc -l <starts) -eq "$1" ]]; then return; fi
+        sleep 0.1
+    done
+    echo "Expected $1 process starts"
+    exit 1
+}
+
+check_running() {
+    rm -f starts
+    "$1" --config-dir "$tmp" &
+    local custom=$!
+    wait_starts 1
+    if bash install.sh --uninstall >log 2>&1; then echo 'Removed a custom tray'; exit 1; fi
+    grep -q 'custom options' log
+    kill -TERM "$custom"
+    wait "$custom" || true
+    "$2" &
+    local settings=$!
+    wait_starts 2
+    if bash install.sh --uninstall >log 2>&1; then echo 'Removed open Settings'; exit 1; fi
+    grep -q 'close Pulsa Settings' log
+    kill -TERM "$settings"
+    wait "$settings" || true
+    "$1" &
+    original=$!
+    wait_starts 3
+    bash install.sh >log 2>&1 || { cat log; exit 1; }
+    refuse --version v1.2.4
+    kill -0 "$original"  # Same bytes and an invalid signature both leave it running.
+}
+
 checksum
 refuse --version v1.2.3
 sign
@@ -86,6 +145,7 @@ startup="$XDG_CONFIG_HOME/autostart/pulsa.desktop"
 [[ ! -e "$startup" && -f "$HOME/.local/share/icons/hicolor/scalable/apps/pulsa.svg" ]]
 grep -Fxq "Exec=\"$bin/pulsa-tray\"" "$desktop"
 for name in pulsa pulsa-tray pulsa-settings; do cmp "$bin/$name" "files/$name"; done
+if $live && [[ "$host" == Linux ]]; then check_running "$bin/pulsa-tray" "$bin/pulsa-settings"; fi
 
 # Fail late in an update and make sure all old programs remain usable.
 cp files/pulsa old
@@ -96,9 +156,23 @@ sign
 touch "$XDG_CONFIG_HOME"
 if bash install.sh --autostart >log 2>&1; then echo 'Expected startup write failure'; exit 1; fi
 cmp "$bin/pulsa" old
+if $live && [[ "$host" == Linux ]]; then
+    wait_starts 4
+    grep -q 'Restarted Pulsa' log
+fi
 rm "$XDG_CONFIG_HOME"
 bash install.sh --version v1.2.3 --autostart >log 2>&1 || { cat log; exit 1; }
+if $live && [[ "$host" == Linux ]]; then wait_starts 5; fi
 cmp "$bin/pulsa" files/pulsa
+cmp "$desktop" "$startup"
+rm "$startup"
+ln -s "$desktop" "$startup"
+if [[ -L "$startup" ]]; then refuse; fi
+rm "$startup"
+bash install.sh >log 2>&1 || { cat log; exit 1; }
+[[ ! -e "$startup" ]]
+if grep -q '  autostart$' "$HOME/.local/share/pulsa/install.sha256"; then exit 1; fi
+bash install.sh --autostart >log 2>&1 || { cat log; exit 1; }
 cmp "$desktop" "$startup"
 echo unrelated >"$bin/pulsa"
 refuse --uninstall
@@ -113,7 +187,12 @@ if [[ "$host" == Darwin ]]; then
     # checks the actual app's signature and launches its settings program.
     printf '#!/bin/sh\necho Darwin arm64\n' >bin/uname
     printf '#!/bin/sh\nexit 0\n' >bin/codesign
-    chmod +x bin/codesign
+    cat >bin/open <<'EOF'
+#!/bin/sh
+test "$1" = -g || exit 1
+"$2/Contents/MacOS/pulsa-tray" </dev/null >/dev/null 2>&1 &
+EOF
+    chmod +x bin/codesign bin/open
     asset=pulsa-macos-arm64.zip
     helper=Pulsa.app/Contents/Helpers/pulsa-settings.app/Contents/MacOS
     mkdir -p Pulsa.app/Contents/MacOS "$helper"
@@ -128,7 +207,19 @@ if [[ "$host" == Darwin ]]; then
         plist="$HOME/Library/LaunchAgents/io.github.luispalacios.pulsa.plist"
         [[ $(plutil -extract ProgramArguments.1 raw -o - "$plist") == "$folder/Pulsa.app" ]]
         [[ $(readlink "$bin/pulsa") == "$folder/Pulsa.app/Contents/MacOS/pulsa" ]]
+        if $live; then
+            check_running "$folder/Pulsa.app/Contents/MacOS/pulsa-tray" "$folder/$helper/pulsa-settings"
+            echo 'echo changed' >>Pulsa.app/Contents/MacOS/pulsa
+            ditto -c -k --norsrc --keepParent Pulsa.app "$asset"
+            shasum -a 256 "$asset" >checksums.sha256
+            sign
+        fi
         bash install.sh --version v1.2.3
+        if $live; then wait_starts 4; fi
+        [[ -f "$plist" ]]
+        rm "$plist"
+        bash install.sh >log 2>&1 || { cat log; exit 1; }
+        [[ ! -e "$plist" ]]
         bash install.sh --uninstall
         [[ ! -L "$bin/pulsa" && ! -e "$folder/Pulsa.app" && ! -e "$plist" ]]
     done

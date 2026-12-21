@@ -8,6 +8,9 @@
 #include "harness.hpp"
 #include "pulsa/settings.hpp"
 #include "pulsa/sources.hpp"
+#ifdef PULSA_TEST_POSIX_STARTUP
+#include "../src/settings/startup_posix.hpp"
+#endif
 
 namespace fs = std::filesystem;
 using pulsa::settings::Editor;
@@ -43,6 +46,63 @@ std::string read(const fs::path& path) {
 Form lab() { return {"lab", "192.0.2.10", "47101/udp, 47102/tcp 47103/udp", "", "22"}; }
 
 }  // namespace
+
+#ifdef PULSA_TEST_POSIX_STARTUP
+PULSA_TEST(settings_login_entry_and_installer_receipt) {
+    Folder folder;
+    const auto home = folder.path() / "Home & 50%";
+    const auto config = home / ".config/pulsa";
+    const auto receipt = home / ".local/share/pulsa/install.sha256";
+#ifdef __APPLE__
+    const auto tray = home / "Applications/Pulsa.app";
+    const auto program = tray / "Contents/MacOS/pulsa-tray";
+    const auto entry = home / "Library/LaunchAgents/io.github.luispalacios.pulsa.plist";
+#else
+    const auto tray = home / ".local/bin/pulsa-tray";
+    const auto program = tray;
+    const auto entry = home / ".config/autostart/pulsa.desktop";
+#endif
+    auto login = [&](std::optional<bool> enable = std::nullopt) {
+        return pulsa::settings::startup_in(home, config, tray, enable);
+    };
+    PULSA_CHECK(login() == false);
+    PULSA_CHECK(!fs::exists(home));
+    PULSA_CHECK(!login(true));
+    fs::create_directories(program.parent_path());
+    std::ofstream{program} << "fixture";
+    fs::permissions(program, fs::perms::owner_exec, fs::perm_options::add);
+    fs::create_directories(receipt.parent_path());
+    const std::string original = std::string(64, 'a') + "  pulsa-tray\n";
+    std::ofstream{receipt} << original;
+    PULSA_CHECK(login(true) == true);
+    const auto contents = read(entry);
+    const auto updated = read(receipt);
+    PULSA_CHECK(updated.starts_with(original) && updated.ends_with("  autostart\n"));
+#ifdef __APPLE__
+    PULSA_CHECK(contents.contains("/usr/bin/open") && contents.contains("Home &amp; 50%/Applications/Pulsa.app"));
+    std::ofstream{receipt} << updated << "system-app\n";
+    PULSA_CHECK(!login(false) && read(entry) == contents);
+    std::ofstream{receipt} << updated;
+#else
+    PULSA_CHECK(contents.contains("Home & 50%%/.local/bin/pulsa-tray\""));
+#endif
+    PULSA_CHECK(login() == true && login(true) == true);
+    PULSA_CHECK(read(receipt) == updated);
+    std::ofstream{entry} << "unrelated";
+    PULSA_CHECK(!login(false));
+    PULSA_CHECK(read(entry) == "unrelated" && read(receipt) == updated);
+    std::ofstream{entry} << contents;
+    PULSA_CHECK(login(false) == false && login() == false);
+    PULSA_CHECK(!fs::exists(entry) && read(receipt) == original);
+    fs::create_symlink(receipt, entry);
+    PULSA_CHECK(!login(true) && !login(false));
+    PULSA_CHECK(fs::is_symlink(entry) && read(receipt) == original);
+    fs::remove(entry);
+    fs::remove(receipt);
+    PULSA_CHECK(login(true) == true && login(false) == false);
+    PULSA_CHECK(!fs::exists(receipt));
+}
+#endif
 
 PULSA_TEST(settings_split_sequence) {
     using pulsa::settings::split_sequence;

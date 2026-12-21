@@ -30,6 +30,8 @@ system_apps=/Applications
 case "$(uname -sm)" in
     "Linux x86_64")
         asset=pulsa-linux-x86_64.tar.gz
+        tray="$bin/pulsa-tray"
+        settings="$bin/pulsa-settings"
         startup="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/pulsa.desktop"
         [[ "$startup" == /* ]] || die 'XDG_CONFIG_HOME must be absolute'
         desktop="$share/applications/pulsa.desktop"
@@ -45,6 +47,8 @@ case "$(uname -sm)" in
         elif [[ -w "$system_apps" && ! -e "$system_apps/Pulsa.app" ]]; then
             app="$system_apps/Pulsa.app"
         fi
+        tray="$app/Contents/MacOS/pulsa-tray"
+        settings="$app/Contents/Helpers/pulsa-settings.app/Contents/MacOS/pulsa-settings"
         hash=(shasum -a 256)
         ;;
     *) die 'Supported systems are Linux x86_64 and macOS on Apple silicon' ;;
@@ -63,7 +67,12 @@ check_file() {
 }
 
 if [[ -L "$receipt" || ( -e "$receipt" && ! -f "$receipt" ) ]]; then die "unexpected $receipt"; fi
-if [[ -f "$receipt" ]] && grep -q '  autostart$' "$receipt"; then autostart=true; fi
+initial_receipt=
+if [[ -f "$receipt" ]]; then
+    initial_receipt=$(digest "$receipt")
+    # A missing entry means startup was disabled outside Pulsa.
+    if [[ -e "$startup" || -L "$startup" ]] && grep -q '  autostart$' "$receipt"; then autostart=true; fi
+fi
 if $autostart; then check_file "$startup" autostart; fi
 if [[ "$asset" == *.zip ]]; then
     if [[ -e "$app" || -L "$app" ]]; then
@@ -81,8 +90,51 @@ else
     check_file "$icon" pulsa.svg
 fi
 
+# I check the executable itself. A process name alone can match another installation.
+running() {
+    local pid proc
+    [[ -f "$1" ]] || return 0
+    if [[ "$asset" == *.zip ]]; then
+        for pid in $(pgrep -u "$UID" -x "${1##*/}"); do
+            if [[ $(ps -ww -p "$pid" -o comm=) -ef "$1" ]]; then echo "$pid"; fi
+        done
+    else
+        for proc in /proc/[0-9]*; do
+            if [[ -O "$proc" && "$proc/exe" -ef "$1" ]]; then echo "${proc##*/}"; fi
+        done
+    fi
+}
+
+restart=false
+stop_running() {
+    local pid args i
+    [[ -z "$(running "$settings")" ]] || die 'Save your changes, close Pulsa Settings and try again.'
+    pid=$(running "$tray")
+    [[ -n "$pid" ]] || return 0
+    [[ "$pid" =~ ^[0-9]+$ ]] || die 'Quit all running Pulsa trays and try again.'
+    if [[ "$asset" == *.zip ]]; then
+        args=$(ps -ww -p "$pid" -o args=)
+    else
+        args=$(tr '\0' ' ' <"/proc/$pid/cmdline")
+    fi
+    [[ "$args" != *' --config-dir '* && "$args" != *' --trace '* ]] ||
+        die 'Quit Pulsa first so you can restart it with your custom options.'
+    check_file "$tray" pulsa-tray
+    [[ $(running "$tray") == "$pid" ]] || die 'Pulsa changed during the update. Try again.'
+    kill -TERM "$pid" || die 'Could not ask Pulsa to quit.'
+    for ((i = 0; i < 50; i++)); do
+        if [[ -z "$(running "$tray")" ]]; then
+            restart=true
+            return 0
+        fi
+        sleep 0.1
+    done
+    die 'Pulsa did not quit. Close it and try again.'
+}
+
 if $uninstall; then
     if [[ ! -f "$receipt" ]]; then echo 'No Pulsa installation found'; exit 0; fi
+    stop_running
     if $autostart; then rm -f "$startup"; fi
     if [[ "$asset" == *.zip ]]; then
         rm -rf "$app"
@@ -113,6 +165,18 @@ cleanup() {
         count=$((count - 1))
     done
     rm -rf "$tmp"
+    # At this point either the new installation or the restored one is complete.
+    if $restart; then
+        if [[ "$asset" == *.zip ]]; then
+            open -g "$app" || die 'Open Pulsa manually to restart the tray.'
+        else
+            nohup "$tray" </dev/null >/dev/null 2>&1 &
+            local child=$!
+            sleep 0.2
+            kill -0 "$child" 2>/dev/null || die 'Open Pulsa manually to restart the tray.'
+        fi
+        echo 'Restarted Pulsa.'
+    fi
 }
 trap cleanup EXIT
 fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' "$@"; }
@@ -132,6 +196,10 @@ expected=$(awk -v file="$asset" 'substr($0,65) == "  " file {print substr($0,1,6
 [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || die "Missing or ambiguous checksum for $asset"
 fetch -o "$tmp/$asset" "$url/$asset"
 [[ "$(digest "$tmp/$asset")" == "$expected" ]] || die "Checksum failed for $asset"
+if [[ -n "$initial_receipt" || -e "$receipt" ]]; then
+    [[ -f "$receipt" && ! -L "$receipt" && "$(digest "$receipt")" == "$initial_receipt" ]] ||
+        die 'Installation or login preferences changed during download. Try again.'
+fi
 
 replace() {
     local dir
@@ -163,7 +231,10 @@ if [[ "$asset" == *.zip ]]; then
     for program in MacOS/pulsa MacOS/pulsa-tray Helpers/pulsa-settings.app/Contents/MacOS/pulsa-settings; do
         [[ -x "$bundle/Contents/$program" ]] || die 'Incomplete Pulsa.app'
     done
-    replace "$bundle" "$app"
+    if [[ ! -d "$app" ]] || ! diff -qr "$bundle" "$app" >/dev/null; then
+        stop_running
+        replace "$bundle" "$app"
+    fi
     ln -s "$app/Contents/MacOS/pulsa" "$tmp/pulsa"
     replace "$tmp/pulsa" "$bin/pulsa"
     tray_hash=$(digest "$app/Contents/MacOS/pulsa-tray")
@@ -192,7 +263,22 @@ else
     while IFS= read -r line || [[ -n "$line" ]]; do
         if [[ "$line" == Exec=pulsa-tray ]]; then printf 'Exec="%s"\n' "$escaped"; else printf '%s\n' "$line"; fi
     done <"$tmp/unpacked/pulsa.desktop" >"$tmp/desktop"
-    for name in pulsa pulsa-tray pulsa-settings; do put "$tmp/unpacked/$name" "$bin/$name" 755 "$name"; done
+    # Keep the original inodes on an identical reinstall so /proc still identifies the tray.
+    changed=false
+    for name in pulsa pulsa-tray pulsa-settings; do
+        if ! cmp -s "$tmp/unpacked/$name" "$bin/$name" || [[ ! -x "$bin/$name" ]]; then
+            changed=true
+            break
+        fi
+    done
+    if $changed; then
+        stop_running
+        for name in pulsa pulsa-tray pulsa-settings; do put "$tmp/unpacked/$name" "$bin/$name" 755 "$name"; done
+    else
+        for name in pulsa pulsa-tray pulsa-settings; do
+            printf '%s  %s\n' "$(digest "$bin/$name")" "$name" >>"$tmp/receipt"
+        done
+    fi
     put "$tmp/unpacked/pulsa.svg" "$icon" 644 pulsa.svg
     put "$tmp/desktop" "$desktop" 644 pulsa.desktop
     if $autostart; then

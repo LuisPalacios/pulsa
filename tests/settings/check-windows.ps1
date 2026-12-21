@@ -5,9 +5,10 @@
 #
 # The window really appears while the checks run. It needs an interactive desktop session, so the gate
 # does not run it. How the form looks, a real click, the keyboard under real hands and a screen reader
-# stay manual.
+# stay manual. -StartupOnly checks login shortcuts in an isolated profile without launching a tray.
 param(
-    [string]$Build = (Join-Path $PSScriptRoot '..\..\build\health')
+    [string]$Build = (Join-Path $PSScriptRoot '..\..\build\health'),
+    [switch]$StartupOnly
 )
 $ErrorActionPreference = 'Stop'
 
@@ -108,8 +109,10 @@ $settings = Join-Path $Build 'src\tray\Release\pulsa-settings.exe'
 $tray = Join-Path $Build 'src\tray\Release\pulsa-tray.exe'
 $cli = Join-Path $Build 'src\cli\Release\pulsa.exe'
 $fakeGh = Join-Path $Build 'tests\Release\fake-gh.exe'
-foreach ($exe in $settings, $tray, $cli, $fakeGh) { if (-not (Test-Path $exe)) { throw "build it first: $exe is missing" } }
-if (@(Get-Process -Name 'pulsa-settings', 'pulsa-tray' -ErrorAction SilentlyContinue).Count -gt 0) {
+$required = if ($StartupOnly) { $settings, $tray } else { $settings, $tray, $cli, $fakeGh }
+foreach ($exe in $required) { if (-not (Test-Path $exe)) { throw "build it first: $exe is missing" } }
+if ((Get-Process -Name 'pulsa-settings' -ErrorAction SilentlyContinue) -or
+    (!$StartupOnly -and (Get-Process -Name 'pulsa-tray' -ErrorAction SilentlyContinue))) {
     throw 'close pulsa-settings and pulsa-tray first: each lets one copy run per session'
 }
 
@@ -118,9 +121,17 @@ if (@(Get-Process -Name 'pulsa-settings', 'pulsa-tray' -ErrorAction SilentlyCont
 $placeKey = 'HKCU:\Software\Pulsa'
 $placeValue = 'Settings window'
 $savedPlace = (Get-ItemProperty -Path $placeKey -Name $placeValue -ErrorAction SilentlyContinue).$placeValue
-Remove-ItemProperty -Path $placeKey -Name $placeValue -ErrorAction SilentlyContinue
+function Restore-WindowPlace {
+    if ($null -ne $savedPlace) {
+        Set-ItemProperty -Path $placeKey -Name $placeValue -Value $savedPlace -Type Binary
+    } else {
+        Remove-ItemProperty -Path $placeKey -Name $placeValue -ErrorAction SilentlyContinue
+    }
+}
 
 $ID = @{ List = 100; Add = 101; Remove = 102; Name = 110; Host = 111; Open = 112; Close = 113; Show = 114; Probe = 115; Status = 120; Account = 130; Link = 131; SaveSource = 132; Sources = 140; NewSource = 141; RemoveSource = 142; SourceStatus = 143; Save = 1; Cancel = 2 }
+$ID.Startup = 150
+$ID.StartupStatus = 151
 $script:pass = 0
 $script:fail = 0
 function Expect([string]$name, [bool]$ok, [string]$detail = '') {
@@ -157,9 +168,9 @@ function Key([int]$id, [int]$key) {
     [void][SettingsCheck]::PostMessageW((Ctl $id), 0x0100, [IntPtr]$key, [IntPtr]::Zero)  # WM_KEYDOWN
     [void][SettingsCheck]::PostMessageW((Ctl $id), 0x0101, [IntPtr]$key, [IntPtr]::Zero)  # WM_KEYUP
 }
-function FindWindowOf([uint32]$processId) {
+function FindWindowOf([uint32]$processId, [bool]$visible = $true) {
     $script:window = [IntPtr]::Zero
-    [void](Until { $found = [SettingsCheck]::WindowsOf($processId, 'PulsaSettings', $true); if ($found.Count -gt 0) { $script:window = $found[0] }; $found.Count -gt 0 })
+    [void](Until { $found = [SettingsCheck]::WindowsOf($processId, 'PulsaSettings', $visible); if ($found.Count -gt 0) { $script:window = $found[0] }; $found.Count -gt 0 })
     return ($script:window -ne [IntPtr]::Zero)
 }
 function AnswerRemove([uint32]$processId, [int]$button, [int]$id = $ID.Remove) {
@@ -174,6 +185,88 @@ function AnswerRemove([uint32]$processId, [int]$button, [int]$id = $ID.Remove) {
     return ($question -match '^Remove ')
 }
 
+function Test-StartupChecked {
+    [SettingsCheck]::SendMessageW((Ctl $ID.Startup), 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero) -eq [IntPtr]1  # BM_GETCHECK
+}
+function Invoke-StartupClick {
+    [void][SettingsCheck]::SendMessageW((Ctl $ID.Startup), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)  # BM_CLICK
+}
+function Test-StartupWindow([string]$config, [scriptblock]$check) {
+    $proc = Start-Process -FilePath $settings -ArgumentList '--config-dir', "`"$config`"" -WindowStyle Hidden -PassThru
+    try {
+        if (!(FindWindowOf ([uint32]$proc.Id) $false) -or !(Until { (Ctl $ID.Startup) -ne [IntPtr]::Zero })) {
+            throw 'No startup checkbox in the settings window'
+        }
+        # A hidden window can appear in EnumWindows before WM_CREATE finishes.
+        [void][SettingsCheck]::SendMessageW($script:window, 0, [IntPtr]::Zero, [IntPtr]::Zero)
+        & $check
+        Command $ID.Cancel
+        if (!$proc.WaitForExit(5000)) { throw 'Cannot close the startup test window' }
+    } finally {
+        if (!$proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+    }
+}
+
+# I redirect both the configuration and the Start menu before starting the process.
+$oldRoaming = $env:APPDATA
+$profileRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("pulsa startup " + [guid]::NewGuid())
+$config = Join-Path $profileRoot 'pulsa'
+$shortcut = Join-Path $profileRoot 'Microsoft\Windows\Start Menu\Programs\Startup\Pulsa.lnk'
+$shell = New-Object -ComObject WScript.Shell
+try {
+    $env:APPDATA = $profileRoot
+    Test-StartupWindow $config {
+        Expect 'startup is initially off' ([SettingsCheck]::IsWindowEnabled((Ctl $ID.Startup)) -and !(Test-StartupChecked))
+        SetText $ID.Name 'unsaved'
+        Invoke-StartupClick
+        $link = $shell.CreateShortcut($shortcut)
+        Expect 'startup launches the sibling tray with no arguments' ((Test-StartupChecked) -and $link.TargetPath -eq (Resolve-Path $tray).Path -and !$link.Arguments) (Text $ID.StartupStatus)
+        Expect 'startup leaves the form alone' ((Text $ID.Name) -eq 'unsaved' -and !(Test-Path (Join-Path $config 'sites.yaml')))
+    }
+    Test-StartupWindow $config {
+        Expect 'the startup shortcut survives reopening' (Test-StartupChecked) (Text $ID.StartupStatus)
+        (Get-Item -LiteralPath $shortcut).IsReadOnly = $true
+        Invoke-StartupClick
+        Expect 'a failed removal restores the check and reports the error' ((Test-StartupChecked) -and (Text $ID.StartupStatus) -match 'Cannot remove')
+        (Get-Item -LiteralPath $shortcut).IsReadOnly = $false
+        Invoke-StartupClick
+        Expect 'unchecking removes the shortcut' (!(Test-StartupChecked) -and !(Test-Path $shortcut))
+    }
+    $link = $shell.CreateShortcut($shortcut)
+    $link.TargetPath = (Resolve-Path $tray).Path
+    $link.WorkingDirectory = Split-Path $link.TargetPath
+    $link.Save()
+    Test-StartupWindow $config {
+        Expect 'the installer shortcut is recognized' (Test-StartupChecked)
+        $link.Arguments = '--config-dir other'
+        $link.Save()
+        Invoke-StartupClick
+        Expect 'a changed shortcut stays intact and the conflict is visible' ((Text $ID.StartupStatus) -match 'Pulsa.lnk' -and $shell.CreateShortcut($shortcut).Arguments -eq '--config-dir other')
+    }
+    $link.TargetPath = (Resolve-Path $settings).Path
+    $link.Arguments = ''
+    $link.Save()
+    Test-StartupWindow $config {
+        Expect 'another shortcut disables startup changes' (![SettingsCheck]::IsWindowEnabled((Ctl $ID.Startup)) -and (Text $ID.StartupStatus) -match 'Pulsa.lnk')
+    }
+    [System.IO.File]::WriteAllText($shortcut, 'unrelated')
+    Test-StartupWindow $config {
+        Expect 'a malformed shortcut stays intact' (![SettingsCheck]::IsWindowEnabled((Ctl $ID.Startup)) -and (Read $shortcut) -eq 'unrelated')
+    }
+    Test-StartupWindow (Join-Path $profileRoot 'custom') {
+        Expect 'a custom profile cannot configure default startup' (![SettingsCheck]::IsWindowEnabled((Ctl $ID.Startup)) -and (Text $ID.StartupStatus) -match 'default')
+    }
+} finally {
+    $env:APPDATA = $oldRoaming
+    Restore-WindowPlace
+    Remove-Item -LiteralPath $profileRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+if ($StartupOnly) {
+    Write-Output ("{0} passed, {1} failed" -f $script:pass, $script:fail)
+    exit [int]($script:fail -gt 0)
+}
+
+Remove-ItemProperty -Path $placeKey -Name $placeValue -ErrorAction SilentlyContinue
 # A hand-written site the window must not change, and room for its own sites. Invented values only.
 $folder = Join-Path ([System.IO.Path]::GetTempPath()) ("pulsa-settings-check-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Force $folder | Out-Null
@@ -346,11 +439,7 @@ finally {
     Get-Process -Name 'pulsa-settings' -ErrorAction SilentlyContinue | Stop-Process -Force
     Remove-Item -Recurse -Force $folder -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $ghFolder -ErrorAction SilentlyContinue
-    if ($null -ne $savedPlace) {
-        Set-ItemProperty -Path $placeKey -Name $placeValue -Value $savedPlace -Type Binary
-    } else {
-        Remove-ItemProperty -Path $placeKey -Name $placeValue -ErrorAction SilentlyContinue
-    }
+    Restore-WindowPlace
 }
 
 Write-Output ''

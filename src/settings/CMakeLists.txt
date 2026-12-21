@@ -7,9 +7,9 @@ target_link_libraries(pulsa-settings-model PUBLIC pulsa-core PRIVATE pulsa_warni
 # pulsa-settings: the native window of each system, a thin layer over the model. It is built into the
 # tray's folder, because the tray starts it from beside itself.
 if(WIN32)
-  add_executable(pulsa-settings WIN32 windows/main.cpp windows/pulsa-settings.manifest)
+  add_executable(pulsa-settings WIN32 windows/main.cpp windows/startup.cpp windows/pulsa-settings.manifest)
   target_compile_definitions(pulsa-settings PRIVATE UNICODE _UNICODE)
-  target_link_libraries(pulsa-settings PRIVATE pulsa-settings-model pulsa_warnings user32 gdi32 shell32 comctl32 advapi32)
+  target_link_libraries(pulsa-settings PRIVATE pulsa-settings-model pulsa_warnings user32 gdi32 shell32 comctl32 advapi32 ole32 uuid)
 endif()
 
 if(APPLE)
@@ -44,6 +44,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   else()
     message(STATUS "pulsa-settings: GTK 4 not found, the Linux settings window is not built")
   endif()
+endif()
+
+if(TARGET pulsa-settings AND UNIX)
+  add_library(pulsa-startup STATIC startup_posix.cpp)
+  target_include_directories(pulsa-startup PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  target_link_libraries(pulsa-startup PRIVATE pulsa-core pulsa_warnings)
+  if(APPLE)
+    set_source_files_properties(startup_posix.cpp PROPERTIES LANGUAGE OBJCXX)
+    target_compile_options(pulsa-startup PRIVATE -fobjc-arc)
+    target_link_libraries(pulsa-startup PRIVATE "-framework Foundation")
+  else()
+    target_link_libraries(pulsa-startup PRIVATE PkgConfig::GTK4)
+  endif()
+  target_link_libraries(pulsa-settings PRIVATE pulsa-startup)
 endif()
 
 if(TARGET pulsa-settings)

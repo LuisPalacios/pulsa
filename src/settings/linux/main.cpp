@@ -25,6 +25,7 @@
 #include "pulsa/paths.hpp"
 #include "pulsa/settings.hpp"
 #include "pulsa/sources.hpp"
+#include "pulsa/startup.hpp"
 
 namespace {
 
@@ -407,6 +408,31 @@ void on_remove_source(GtkButton*, gpointer) {
 
 void on_close(GtkButton*, gpointer) { gtk_window_close(GTK_WINDOW(g.window)); }
 
+// I apply the login choice immediately and keep any error beside the checkbox.
+void sync_startup(GtkCheckButton* button, GtkLabel* error, std::optional<bool> enable = std::nullopt) {
+    auto state = pulsa::settings::startup(g.editor->folder(), enable);
+    gtk_label_set_text(error, state ? "" : state.error().c_str());
+    gtk_widget_set_visible(GTK_WIDGET(error), state ? FALSE : TRUE);
+    if (!state && enable) {
+        trace("startup: change failed");
+        state = pulsa::settings::startup(g.editor->folder());
+    }
+
+    // Restoring the previous value also emits "toggled".
+    g.filling = true;
+    gtk_check_button_set_active(button, state.value_or(false));
+    gtk_check_button_set_inconsistent(button, !state);
+    gtk_widget_set_sensitive(GTK_WIDGET(button), state.has_value());
+    g.filling = false;
+    trace(!state ? "startup: unavailable" : *state ? "startup: enabled" : "startup: disabled");
+}
+
+void on_startup_toggled(GtkCheckButton* button, gpointer data) {
+    if (!g.filling) {
+        sync_startup(button, GTK_LABEL(data), gtk_check_button_get_active(button) != FALSE);
+    }
+}
+
 // --accept SOURCE: whether to take a source's change that waits. It names the sites and fields, never a
 // value, and Cancel is the default.
 struct AcceptAsk {
@@ -602,6 +628,17 @@ void build_window() {
     gtk_box_append(GTK_BOX(source_row), source_left);
     gtk_box_append(GTK_BOX(source_row), source_right);
 
+    GtkWidget* startup_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 16);
+    GtkWidget* startup = gtk_check_button_new_with_mnemonic("Start Pulsa when _I sign in");
+    GtkWidget* startup_error = gtk_label_new("");
+    gtk_label_set_wrap(GTK_LABEL(startup_error), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(startup_error), 60);
+    gtk_widget_add_css_class(startup_error, "error");
+    gtk_box_append(GTK_BOX(startup_row), startup);
+    gtk_box_append(GTK_BOX(startup_row), startup_error);
+    sync_startup(GTK_CHECK_BUTTON(startup), GTK_LABEL(startup_error));
+    g_signal_connect(startup, "toggled", G_CALLBACK(on_startup_toggled), startup_error);
+
     GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     gtk_widget_set_margin_top(root, 16);
     gtk_widget_set_margin_bottom(root, 16);
@@ -611,6 +648,8 @@ void build_window() {
     gtk_box_append(GTK_BOX(root), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
     gtk_box_append(GTK_BOX(root), heading);
     gtk_box_append(GTK_BOX(root), source_row);
+    gtk_box_append(GTK_BOX(root), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    gtk_box_append(GTK_BOX(root), startup_row);
     gtk_window_set_child(GTK_WINDOW(g.window), root);
     gtk_window_set_default_widget(GTK_WINDOW(g.window), g.save);
     close_on_escape(g.window);

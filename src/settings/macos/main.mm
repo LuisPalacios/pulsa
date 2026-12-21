@@ -20,6 +20,7 @@
 
 #include "pulsa/paths.hpp"
 #include "pulsa/settings.hpp"
+#include "pulsa/startup.hpp"
 
 namespace {
 
@@ -64,6 +65,8 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
     NSButton* _newSource;
     NSButton* _removeSource;
     NSButton* _saveSource;
+    NSButton* _startup;
+    NSTextField* _startupMessage;
     std::optional<std::size_t> _source;  // the source in its fields; none for a new one
     BOOL _checking;                       // a source is being checked through gh
     BOOL _filling;
@@ -132,6 +135,7 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
 // LaunchServices runs one copy of a bundle. A second request arrives here, in the copy that runs.
 - (BOOL)applicationShouldHandleReopen:(NSApplication*)sender hasVisibleWindows:(BOOL)visible {
     [self trace:"window: asked again"];
+    [self updateStartup:std::nullopt];
     [_window makeKeyAndOrderFront:nil];
     return NO;
 }
@@ -317,7 +321,21 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
     sourceRow.alignment = NSLayoutAttributeTop;
     sourceRow.spacing = 16;
 
-    NSStackView* root = [NSStackView stackViewWithViews:@[ sites, line, heading, sourceRow ]];
+    NSBox* startupLine = [[NSBox alloc] initWithFrame:NSZeroRect];
+    startupLine.boxType = NSBoxSeparator;
+    _startup = [NSButton checkboxWithTitle:@"Start Pulsa when I sign in" target:self action:@selector(toggleStartup:)];
+    _startupMessage = [NSTextField labelWithString:@""];
+    _startupMessage.textColor = NSColor.secondaryLabelColor;
+    _startupMessage.lineBreakMode = NSLineBreakByTruncatingTail;
+    [_startupMessage setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [_startupMessage setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                             forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSStackView* startupRow = [NSStackView stackViewWithViews:@[ _startup, _startupMessage ]];
+    startupRow.alignment = NSLayoutAttributeFirstBaseline;
+    startupRow.spacing = 16;
+    [self updateStartup:std::nullopt];
+
+    NSStackView* root = [NSStackView stackViewWithViews:@[ sites, line, heading, sourceRow, startupLine, startupRow ]];
     root.orientation = NSUserInterfaceLayoutOrientationVertical;
     root.alignment = NSLayoutAttributeLeading;
     root.spacing = 12;
@@ -336,6 +354,8 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
         [_sourceStatus.widthAnchor constraintEqualToAnchor:sourceGrid.widthAnchor],
         [_sourceStatus.heightAnchor constraintGreaterThanOrEqualToConstant:50],
         [sourceButtons.widthAnchor constraintEqualToAnchor:sourceGrid.widthAnchor],
+        [startupLine.widthAnchor constraintEqualToAnchor:sites.widthAnchor],
+        [startupRow.widthAnchor constraintEqualToAnchor:sites.widthAnchor],
     ]];
 
     _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 600, 320)
@@ -488,6 +508,35 @@ std::string str(NSString* text) { return text == nil ? std::string{} : std::stri
 
 - (void)toggleShow:(id)sender {
     [self swapShown:self.showing];
+}
+
+// This preference takes effect on its own, without saving a site or source.
+- (void)updateStartup:(std::optional<bool>)desired {
+    auto state = pulsa::settings::startup(_editor->folder(), desired);
+    NSString* message = state ? @"" : ns(state.error());
+    if (!state && desired.has_value()) {
+        state = pulsa::settings::startup(_editor->folder());
+    }
+    _startup.enabled = state.has_value();
+    _startup.allowsMixedState = !state;
+    if (state) {
+        _startup.state = *state ? NSControlStateValueOn : NSControlStateValueOff;
+        [self trace:(*state ? "startup: on" : "startup: off")];
+    } else {
+        _startup.state = NSControlStateValueMixed;
+    }
+    _startupMessage.stringValue = message;
+    _startupMessage.toolTip = message;
+    _startup.toolTip = message;
+    if (desired.has_value() && message.length > 0) {
+        NSAccessibilityPostNotificationWithUserInfo(
+            _window, NSAccessibilityAnnouncementRequestedNotification,
+            @{NSAccessibilityAnnouncementKey : message, NSAccessibilityPriorityKey : @(NSAccessibilityPriorityHigh)});
+    }
+}
+
+- (void)toggleStartup:(NSButton*)sender {
+    [self updateStartup:(sender.state == NSControlStateValueOn)];
 }
 
 - (void)addSite:(id)sender {

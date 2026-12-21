@@ -1,8 +1,8 @@
 # Pulsa design document
 
-- **Status:** approved on 2026-12-19, with the twelve decisions of section 6.2. What a decision settled is marked **decided** where it is described. A **proposal** that no decision names is the direction the phases follow, and a phase may still change it with my agreement.
-- **Date:** 2026-12-19. Every URL was requested on that date. Section 1.5 names the one page that could not be read.
-- **Scope:** the six points that [the brief](brief.md) asks for. No product code exists yet.
+- I approved the twelve decisions in section 6.2 on 2026-12-19 and revised decision 8 and section 6.3 on 2026-12-21.
+- I consulted the original sources on 2026-12-19. I give the date for later sources where I cite them. Section 1.5 names the page I could not read.
+- The design covers the six points in [the brief](brief.md).
 
 ## How to read this document
 
@@ -954,9 +954,9 @@ The author's word is not evidence. Each claim below is checked by something anyo
 - **Hostile configuration.** A corpus of bad files: deep nesting, aliases, duplicate keys, oversized input, unknown keys, a higher version, a remote file with `sources`. The loader runs under a fuzzer and sanitizers.
 - **`gh` failures.** A stand-in `gh` executable plays each case: missing, too old, unknown account, no access, slow keyring. No test touches a real account or a private repository.
 - **No privileges.** The client container runs as a normal user with every capability dropped. A developer's account is often an administrator, so this needs its own test, and on Windows and macOS a run as a standard user on a real machine.
-- **A gate on three systems.** The local gate of section 6.3 replaces hosted CI. Its Linux lane carries the whole lab in containers. Its Windows and macOS lanes build, run the unit tests and run loopback tests against an in-process fake server, on my own machines.
+- **A gate on three systems.** I run the local gate of section 6.3 before merging. Its Linux lane runs the lab in containers. Windows and macOS build and run the unit and loopback tests on my machines. The release workflow checks the packages separately.
 - **A stated gap.** The one-SYN proof on Windows and macOS does not come from the gate's loopback tests. It comes from captures on real machines, as in phase 0 (section 3.2), and again before each release with the release's own engine.
-- **Signed releases on a clean machine.** Each release is installed with its one-line install on a machine that never saw the build, and checked there by hand as well: `ssh-keygen -Y verify` with the repository's `allowed_signers`, then `sha256sum --check` (section 6.3). When decision 8 brings paid signing, `signtool verify /pa /all /tw /v` on Windows and `codesign -vvv --deep --strict` with `spctl -vvv --assess --type exec` on macOS join them.
+- **Signed releases on clean machines.** On each system I install the release on a machine that never saw the build. I also verify the signature over the tag and checksum manifest by hand with `ssh-keygen -Y verify` and the repository's `allowed_signers`, then check the package with `sha256sum --check` (section 6.3). If I adopt paid signing, I will also run `signtool verify /pa /all /tw /v` on Windows and `codesign -vvv --deep --strict` with `spctl -vvv --assess --type exec` on macOS.
 
 The evidence of a run (captures with the lab's invented ports, set dumps, logs) is kept as an artifact of that run.
 
@@ -984,11 +984,11 @@ Each phase is a work unit with its task issues, and each ends with `./scripts/he
 - **Phase 2: tray.** The three backends on the chosen technology and the network monitor, wired to the core. The window that manages sites, in the form decision 12 gives it.
 - **Phase 3: remote configuration.** GitHub sources through `gh`, the cache, the review of changes. Built (section 3.6); a real reading of a private repository waits for its manual check.
 - **Phase 4: second mode.** The protocol chosen in decision 4, checked against its published test vectors and its reference server.
-- **Phase 5: release.** Packaging, the release and install scripts of section 6.3, the signature, and the clean-machine checks.
+- **Phase 5. Releases.** I will implement the tag and manual release workflow, packaging, local SSH signing, publication and the install scripts of section 6.3. I will check each installation on a clean machine and measure runner queue times.
 
 ### 6.2 Decisions that are mine
 
-I took the twelve decisions on 2026-12-19. Each one says what was decided and what it changes; the reasoning stays in the section it points to.
+I made these decisions on 2026-12-19 and revised decision 8 on 2026-12-21. Each decision points to the reasoning behind it.
 
 **1. The project license: GPL-3.0-or-later. Decided.** The design copies no third-party code: it takes ideas, formats and protocols, and it runs the reference servers only in containers. So the choice was about what I want others to be able to do with Pulsa, and about what I may want to copy later. This was the comparison:
 
@@ -1021,7 +1021,11 @@ I took the twelve decisions on 2026-12-19. Each one says what was decided and wh
 - **The system is linked as it comes.** Libraries of the system and of the desktop are linked dynamically, because they cannot be compiled in: Win32 on Windows, AppKit and the Network framework on macOS, libsystemd and GTK 4 on Linux. The settings program needs GTK 4 on the machine; the tray and the CLI do not.
 - **macOS builds are for Apple silicon only.** There is no universal binary and no x86_64 build. My reason is that I expect Apple to stop supporting Intel Macs soon; that expectation is **not verified** in an Apple source.
 
-**8. Signing: unsigned at first. Decided.** The first releases carry checksums signed with an SSH key (section 6.3), and say how to allow the binaries. Releases are built on my machines, which cannot produce build provenance attestations, so the signature takes their place. On macOS that means allowing the application by hand in System Settings; on Windows, SmartScreen warns. I decide on paid signing when Pulsa has more users. The costs stay on record: macOS needs a paid developer membership, 99 USD a year by Apple's own page (`https://developer.apple.com/support/enrollment/`). On Windows, Microsoft's managed signing service accepts individual developers only from the United States and Canada (`https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart`); the other route is a certificate from a certificate authority.
+**8. Release builds and signing. Decided on 2026-12-21.** I use standard GitHub-hosted runners for the three release builds. I sign the tag and the package checksums together with my local SSH key before publishing (section 6.3). Only I authorize publication. The workflow never receives the private key.
+
+I ship the first releases without a Windows publisher certificate or Apple Developer ID signing and notarization. I keep the ad hoc signature on the Apple silicon bundle. I document how to open the applications and will reconsider paid signing as usage grows.
+
+On 2026-12-19 I recorded [Apple's membership fee](https://developer.apple.com/support/enrollment/) of 99 USD a year and [Microsoft's eligibility requirements](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart) for individual developers in the United States and Canada. A certificate authority offers another route on Windows.
 
 **9. Two defaults that are policy: both as proposed. Decided.** Pulsa does not knock again after a network change (section 3.5), and a remote change to a known site waits for my acceptance (section 2.4).
 
@@ -1031,43 +1035,65 @@ I took the twelve decisions on 2026-12-19. Each one says what was decided and wh
 
 **12. Managing sites from the application: a native window in a program of its own. Decided.** Section 3.8 holds the design and the three prototypes. An edit lands in a file the application owns; a YAML file written by hand is never rewritten. The window is native on each system: Win32, AppKit and GTK 4. An edit shows in the tray when the window closes, as in the prototypes; since phase 3 the tray also watches the folder, so it shows within two seconds (section 3.6).
 
-### 6.3 Builds and releases on my own machines
+### 6.3 Local merge gate and release builds on GitHub
 
-**Requirement, added on 2026-12-19.** Pulsa is built, tested and released on my own machines, and the releases are published on GitHub. Each system gets a one-line install. GitHub's macOS and Windows runners are not used: they are slow to start, and a personal account has limited minutes on them.
+**Decided on 2026-12-21.** I keep the local gate for merges. In phase 5 I will use GitHub Actions to build the three release packages and prepare a draft. I sign and publish from my own machine. Each system gets a one-line install.
 
-Everything below is **decided**, on 2026-12-19. It follows the method of my project gitbox (`https://github.com/LuisPalacios/gitbox`, commit `5f5967ee6002ea6980c0915c9b934a9c1547407b`, MIT, read in `docs/releasing.md` and `docs/local-gate.md`). It takes the method, not the code. If a script is copied later, it gets its `NOTICE` entry.
+#### Before a merge
 
-**Three build hosts.** The Windows PC builds with MSVC, the Mac with Apple Clang, and Linux builds in a container that any host with Docker or Podman runs. The scripts read the hosts from a `.env` file that git ignores, so no host name or address enters the repository. A lane runs locally when the machine that starts the script is of its system, and over SSH otherwise.
+I run `./scripts/gate.sh` on the committed `HEAD`. All three lanes run in parallel on clean copies of that commit, locally or over SSH. I keep the host names in the ignored `.env` file.
 
-**A local gate in place of hosted CI.** `scripts/gate.sh` checks one exact commit, the committed `HEAD` and never the working tree, on the three lanes at once:
+- **Windows and macOS** build with MSVC and Apple Clang respectively and run the unit and loopback tests. macOS also runs ThreadSanitizer and the repository health checks.
+- **Linux** runs the container lab, sanitizers, fuzzing and the tray and settings checks.
 
-- **win** and **mac:** the build, the unit tests, and the loopback tests against an in-process fake server. The mac lane also runs `./scripts/health.sh`.
-- **linux:** the build in the release container, the unit tests, and the lab of section 5 with the reference servers in their containers.
+A full pass records a marker for that exact commit in the clone. The pre-push hook checks the marker for a direct push to `main`. Before merging a PR I require the marker for its head even when GitHub shows a green `local-gate` status.
 
-Each lane works in a clean copy of the commit. When every lane passes, the gate records a marker for that commit. The `pre-push` hook refuses a push to `main` without one, and `/merge-pr` merges only a commit that has one. Nothing on GitHub starts by itself: a push, a pull request or a tag runs no workflow. A manual Linux workflow may stay as a fallback for a check on a machine that is not mine.
+#### Release workflow
 
-**The Linux build container** uses an old long-term-support distribution, so that the binaries run on the newer ones. The tray and the CLI need glibc and libsystemd; the settings program also needs GTK 4. The image fixes the oldest glibc and GTK 4 that Pulsa supports, and the release script refuses a binary that needs a newer glibc. Which image that is gets decided in phase 5, by building the settings program against its GTK 4.
+I use standard GitHub-hosted runners on GitHub Free. Their compute is free for this public repository. I reserve `.github/workflows/release.yml` for two events. Branch pushes and pull requests trigger neither.
 
-**A release in three commands:**
+- **Tag push.** I tag a commit on `main` that passed the local gate. A squash creates a new commit, so I run the gate on that commit if it lacks its own marker. I push the tag. The workflow accepts only `vX.Y.Z` with three numeric components and checks that the tagged commit belongs to `main` before building.
+- **Manual run.** I use `workflow_dispatch` to rehearse the build, tests and packaging without creating a tag or changing a release. I can download the workflow artifacts for inspection.
 
-1. I tag a commit that passed the gate, and push the tag.
-2. `./scripts/release-local.sh vX.Y.Z` builds every asset from a clean clone of the tag on its host, runs the tests again and writes one `checksums.sha256`. It then creates a **draft** release through `./scripts/gh-as-owner.sh` and uploads the assets. A draft is invisible to users. With `--no-upload` it touches nothing on GitHub.
-3. `./scripts/sign-release.sh vX.Y.Z` signs the tag and the checksums with an SSH key, uploads the signature and publishes the release.
+Three jobs build in parallel from clean checkouts of the same commit. I use MSVC for Windows x64, Apple Clang for macOS arm64 and GCC in a pinned container on a Linux x86_64 runner. CMake receives the release tag as `PULSA_VERSION` and embeds the full commit ID. An ordinary untagged build identifies itself as a development build.
 
-**The signature.** The signed message is `pulsa <tag>`, a newline, and `checksums.sha256` byte for byte. It is signed with `ssh-keygen -Y sign` in the namespace `pulsa-release`. The tag stops an old signature from being replayed onto a new release, and the namespace stops a signature made with the same key for anything else from passing. The private key lives only in my SSH agent. The public key is published in `allowed_signers` at the root of the repository and repeated inside the install scripts. Anyone can verify a release with stock OpenSSH and `sha256sum`.
+Each job builds in Release mode, runs CTest and checks the contents of the extracted package. All three programs must be present. On macOS I check that the tray can open the bundled settings app. On Linux I check that the build included the tray and settings even though CMake can omit them when desktop libraries are missing.
 
-**The assets** keep fixed names, because the install scripts look them up:
+In phase 5 I will select the oldest supported Linux base by building and running the settings program against its GTK 4. I will check the glibc and libstdc++ requirements of all three programs on that base. The tray also needs libsystemd.
+
+Only a successful tag run with all three packages can create a **draft**. Only the job that assembles the draft gets `contents: write`. It uploads the packages and one `checksums.sha256`. A failed job leaves nothing public. A rerun must preserve any signed draft or published release.
+
+#### Local signature and publication
+
+I run `./scripts/sign-release.sh vX.Y.Z` on my machine. The script uses `./scripts/gh-as-owner.sh` for GitHub operations. It checks the tag and commit against the successful run, downloads the draft and verifies the exact list of packages. It recomputes every SHA-256 digest and stops on a missing, extra or changed file.
+
+I sign the bytes of `pulsa <tag>`, a newline and the exact contents of `checksums.sha256` with `ssh-keygen -Y sign` in the `pulsa-release` namespace. The tag binds the signature to this version. The namespace distinguishes a release signature from a commit signature.
+
+My private key stays in my local SSH agent. I publish the public key in `allowed_signers` and embed it in both install scripts. The script verifies the signature locally, uploads `checksums.sha256.sig` and publishes the draft only after verification succeeds. A failure leaves the release unpublished.
+
+#### Runner choice and evidence
+
+I record queue time separately from build and test time for each platform. I will consider isolated runners at home only if repeated measurements show that hosted queues delay Pulsa releases. I will review isolation and test the toolchain on each candidate machine first. The local gate machines remain separate from Actions.
+
+I took the draft and local signature procedure from [Gitbox's release guide](https://github.com/LuisPalacios/gitbox/blob/5f5967ee6002ea6980c0915c9b934a9c1547407b/docs/releasing.md) and the tag and manual triggers from [its earlier workflow](https://github.com/LuisPalacios/gitbox/blob/28ae2516b4b60e6c79c5adc85fa1328df9d14856/.github/workflows/ci.yml). I used the design only. Any code I later copy gets a `NOTICE` entry.
+
+I checked the Gitbox sources and GitHub's [billing rules](https://docs.github.com/en/billing/concepts/product-billing/github-actions), [standard runner architectures](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), [workflow triggers and permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax) and [risks of self-hosted runners in public repositories](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners) on 2026-12-21.
+
+#### Packages and installation
+
+I keep the package names fixed so the install scripts can find them.
 
 | Asset                       | Contents                                                                        |
 | --------------------------- | ------------------------------------------------------------------------------- |
 | `pulsa-windows-x64.zip`     | `pulsa.exe`, `pulsa-tray.exe` and `pulsa-settings.exe`                          |
 | `pulsa-macos-arm64.zip`     | `Pulsa.app`, the tray application, with the settings program and the CLI inside |
 | `pulsa-linux-x86_64.tar.gz` | The three programs, a desktop entry and the icon                                |
-| `checksums.sha256`, `.sig`  | The SHA-256 of every asset, and its signature                                   |
+| `checksums.sha256`          | SHA-256 digests of the three packages                                           |
+| `checksums.sha256.sig`      | My SSH signature over the tag and the checksum manifest                         |
 
-Windows on ARM and Linux on ARM are not built until a machine of mine runs them.
+I defer Windows on ARM and Linux on ARM until I can test each on hardware of my own.
 
-**The one-line install.** One script for macOS and Linux, one for Windows, both served from `main`:
+**One-line installation.** In phase 5 I will serve one script for macOS and Linux and one for Windows from `main`. These are the planned commands.
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/LuisPalacios/pulsa/main/scripts/install.sh)
@@ -1085,14 +1111,6 @@ irm https://raw.githubusercontent.com/LuisPalacios/pulsa/main/scripts/install.ps
 - **Unsigned builds** (decision 8). Once the signature has passed, the script removes the download mark: the quarantine attribute on macOS, the mark of the web on Windows. A user who downloads a zip by hand allows the application as the README explains.
 - **Options:** `--version <tag>` for a release other than the latest, `--autostart` to start the tray at login (off by default), and `--uninstall`.
 - **No updater in the first version.** Pulsa makes no network call of its own beyond knocks, probes and `gh`, and an updater would add one. Running the install line again updates.
-
-**Versions.** Tags `vX.Y.Z` on `main`. CMake stamps the version and the full commit into the three programs, and an untagged build says so.
-
-What this changes elsewhere in this document:
-
-- Section 5: the gate replaces hosted CI, and the clean-machine check verifies the SSH signature.
-- Decision 8: build provenance attestations need a build on GitHub's runners, so local builds cannot carry them. The SSH signature takes their place. I accepted that on 2026-12-19.
-- Phases 1 and 5: the gate arrives with the first code, and the release scripts with phase 5.
 
 ## 7. Not verified
 
@@ -1158,8 +1176,8 @@ Everything below was not checked in a source, or was only derived.
 
 - C++23 beyond the 27 features of section 4.5, and on compilers other than the four rows measured there.
 - The `sch_netem` module on the machine that runs the gate's Linux lane.
-- That build provenance attestations need a build on GitHub's runners. I did not read it in GitHub's documentation for this document.
-- The release method of section 6.3 on Pulsa: it is gitbox's, read in its documents, and no Pulsa script exists yet.
+- The phase 5 workflow, the full draft-to-publication process and the one-line installs on clean machines.
+- Pulsa's queue and build times on hosted runners, and whether the machines at home would improve them. I have yet to test the toolchain inside the Windows VM.
 - `ssh-keygen -Y verify` in the OpenSSH that ships with each Windows edition, and `irm | iex` in Windows PowerShell 5.1.
 - Which old Linux distribution carries a GTK 4 that the settings program builds against.
 - That a standard user on macOS cannot write to `/Applications/`.

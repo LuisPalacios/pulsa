@@ -37,7 +37,7 @@ uv run ai/scripts/test_sync.py     # the engine's own tests
 1. Edit the master under `ai/`, following `.codex/rules/ai-harness.md`.
 2. Run `diff` and show the user the list.
 3. Run `sync`. It writes nothing when a check fails, and verifies itself after writing.
-4. Inspect both rendered diffs. Keep common policy consistent and verify that tool-only additions leave the other tree unchanged. Run `./scripts/health.sh harness markdown shellcheck actionlint`.
+4. Inspect both rendered diffs. Keep common policy consistent and verify that tool-only additions leave the other tree unchanged. Run `./scripts/health.sh harness markdown shellcheck`.
 5. After changes to discovery or instructions, verify them in a fresh session of each tool; report any tool not yet checked. See `.codex/context/guideline_harness.md` for the diagnostic prompt.
 6. Commit the masters and both rendered trees together; follow the publication gate in `AGENTS.md`.
 

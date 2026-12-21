@@ -51,6 +51,9 @@ src/
     linux/                pulsa-tray on Linux: main.cpp (StatusNotifierItem and dbusmenu over sd-bus)
   settings/               The settings window: pulsa-settings-model, shared and with no UI code, and the window of each system
     include/pulsa/settings.hpp  The form as text, the list entries and the Editor over the core's site operations
+    include/pulsa/startup.hpp  Reads and changes the tray's per-user login entry
+    windows/startup.cpp   The Startup shortcut beside the installer's other Start menu entries
+    startup_posix.*       The macOS LaunchAgent, Linux desktop entry and installer receipt
     model.cpp             The Editor: load, form, save and remove, with refusals in the form's words
     windows/              pulsa-settings on Windows: main.cpp (a Win32 form) and its manifest
     macos/                pulsa-settings.app on macOS: main.mm (an AppKit window) and Info.plist.in

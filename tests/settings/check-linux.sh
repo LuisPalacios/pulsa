@@ -42,8 +42,11 @@ if [ -n "$private" ]; then
   fi
 fi
 
-work="$(mktemp -d)"
-folder="$work/config"
+work="$(mktemp -d)" || exit 1
+# Keep the login entry and the default profile inside the throwaway home.
+export HOME="$work/home" XDG_CONFIG_HOME="$work/xdg"
+folder="$XDG_CONFIG_HOME/pulsa"
+startup="$XDG_CONFIG_HOME/autostart/pulsa.desktop"
 trace="$work/settings.log"
 err="$work/tray.err"
 : > "$trace"
@@ -68,7 +71,8 @@ has() { # file, extended regular expression, tries of 0.1 s
   done
   return 1
 }
-settings_pids() { pgrep -f "^$settings " ; }
+settings_pids() { pgrep -f "/pulsa-settings --config-dir $folder( |$)"; }
+settings_running() { settings_pids >/dev/null; }
 gone() { # a command that prints pids; waits until it prints none
   for _ in $(seq 1 50); do
     [ -z "$("$@")" ] && return 0
@@ -92,7 +96,7 @@ cleanup() {
 trap cleanup EXIT
 
 # A hand-written site and one of Pulsa's own. Invented values only.
-mkdir -p "$folder"
+mkdir -p "$HOME" "$folder" || exit 1
 printf 'version: 1\nsites:\n  - name: "home"\n    host: "192.0.2.20"\n    open: ["47201/udp"]\n' > "$folder/pulsa.yaml"
 "$cli" --config-dir "$folder" site add lab --host 192.0.2.10 --open 47101/udp,47102/tcp >/dev/null
 
@@ -119,12 +123,19 @@ expect 'and one process is left' "$one"
 if [ "$real_keys" -eq 1 ]; then
   xdotool search --sync --name '^Pulsa settings$' windowactivate --sync >/dev/null 2>&1
   before="$(own_file)"
+  grep -Fxq 'startup: disabled' "$trace" && [ ! -e "$startup" ]
+  expect 'start at sign-in defaults to off' $?
   keys alt+a
   has "$trace" '^status: New site: fill it in and save\.$'
   expect 'Alt+A starts a new site' $?
   type_text extra
   keys alt+h; type_text 192.0.2.30
   keys alt+o; type_text '47301/udp 47302'
+  keys alt+i
+  has "$trace" '^startup: enabled$' && grep -Fxq "Exec=\"$(realpath "$tray")\"" "$startup" &&
+    [ "$(own_file)" = "$before" ]
+  expect 'Alt+I registers the tray immediately without saving the unfinished site' $?
+  keys alt+o
   keys Return
   has "$trace" '^status: Open sequence, step 2: '
   expect 'Enter saves, and a step without a protocol is refused by its place' $? "$(grep '^status: Open' "$trace" | tail -1)"
@@ -168,10 +179,31 @@ if [ "$real_keys" -eq 1 ]; then
   expect 'Escape closes the window and ends the program' $?
 else
   echo 'SKIP  real keys: they need the private display and xdotool'
-  kill "${pid:-0}" 2>/dev/null
+  kill "${pid:?Missing test settings process}" 2>/dev/null
 fi
 gone settings_pids
 expect 'the program is gone' $?
+
+if [ "$real_keys" -eq 1 ]; then
+  : > "$trace"
+  "$settings" --config-dir "$folder" --trace "$trace" &
+  has "$trace" '^window: shown root=0$' || exit 1
+  grep -Fxq 'startup: enabled' "$trace"
+  expect 'a fresh window reads the saved login choice' $?
+  xdotool search --sync --name '^Pulsa settings$' windowactivate --sync >/dev/null 2>&1
+  keys alt+i
+  has "$trace" '^startup: disabled$' && [ ! -e "$startup" ]
+  expect 'clearing the checkbox removes the startup entry' $?
+
+  # Another program placed an entry there while the window was open.
+  mkdir -p "$XDG_CONFIG_HOME/autostart" || exit 1
+  echo unrelated > "$startup"
+  keys alt+i
+  has "$trace" '^startup: change failed$' && grep -Fxq unrelated "$startup"
+  expect 'a conflicting entry survives and the window reports the failure' $?
+  keys Escape
+  gone settings_pids || exit 1
+fi
 
 echo
 echo '== started from the tray'
@@ -208,7 +240,7 @@ expect 'the tray starts on the same folder' $?
 settings_id="$(layout | awk -F '\t' '$2 ~ /^Settings/ {print $1; exit}')"
 busctl --user call "$name" /MenuBar com.canonical.dbusmenu Event -- isvu "${settings_id:-0}" clicked s '' 0 >/dev/null 2>&1
 expect 'a host sends "clicked" on Settings' $? "id ${settings_id:-none}"
-until_true test -n "$(settings_pids)"
+until_true settings_running
 spid="$(settings_pids | head -1)"
 own=1
 [ -n "$spid" ] && [ "$(ps -o ppid= -p "$spid" | tr -d ' ')" = "$tray_pid" ] &&
@@ -219,14 +251,14 @@ expect "the settings program starts as a process of its own, on the tray's folde
 sleep 1
 if layout_has $'\tlater: '; then early=1; else early=0; fi
 expect 'the tray shows no edit while the window is open' "$early"
-kill -TERM "${spid:-0}"
+kill -TERM "${spid:?Missing test settings process}"
 until_true layout_has $'\tlater: '
 expect 'when it ends the tray reads the configuration again' $?
 grep -q 'the settings window closed' "$err"
 expect 'and says so' $?
 
 kill -USR1 "$tray_pid"
-until_true test -n "$(settings_pids)"
+until_true settings_running
 expect 'SIGUSR1 opens it too' $?
 for pid in $(settings_pids); do kill -TERM "$pid"; done
 gone settings_pids

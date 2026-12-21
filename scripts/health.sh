@@ -189,6 +189,10 @@ run_selftest() {
         # Windows PowerShell must discover its own modules even when I start Bash from pwsh.
         env -u PSModulePath -u PSMODULEPATH powershell.exe -NoProfile -File scripts/test-install.ps1 >"$tmp/install-ps.full" 2>&1 \
             || { cat "$tmp/install-ps.full"; return 1; }
+        if command -v pwsh.exe >/dev/null; then
+            pwsh.exe -NoProfile -File scripts/test-install.ps1 >"$tmp/install-pwsh.full" 2>&1 \
+                || { cat "$tmp/install-pwsh.full"; return 1; }
+        fi
     fi
 }
 

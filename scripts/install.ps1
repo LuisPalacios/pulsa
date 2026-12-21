@@ -42,26 +42,79 @@
                 $item.Name -notin ($files + $marker)) {
                 throw "Move unexpected item out of $target before continuing: $($item.Name)"
             }
-            if ($item.Extension -eq '.exe') {
-                try {
-                    [IO.File]::Open($item.FullName, 'Open', 'ReadWrite', 'None').Dispose()
-                } catch {
-                    throw "Close Pulsa before updating or uninstalling. Cannot replace $($item.Name)"
-                }
-            }
         }
+    }
+    function Assert-PulsaAvailable($name) {
+        $path = Join-Path $target $name
+        if (![IO.File]::Exists($path)) { return }
+        try {
+            [IO.File]::Open($path, 'Open', 'ReadWrite', 'None').Dispose()
+        } catch {
+            if ($name -eq 'pulsa-settings.exe') { throw 'Save your changes and close Pulsa Settings, then try again.' }
+            throw "Close Pulsa before updating or uninstalling. Cannot replace $name"
+        }
+    }
+
+    # The tray owns a hidden top-level window. I ask only the installed copy in this
+    # session to quit, using the same cleanup path as Quit in the tray menu.
+    function Close-PulsaTray {
+        $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+        $running = Get-Process -Name pulsa-tray -ErrorAction SilentlyContinue |
+            Where-Object { $_.SessionId -eq $session -and $_.Path -eq $tray }
+        if (!$running) { return }
+        if (@($running).Count -ne 1) { throw 'Close Pulsa before updating. Found multiple tray processes.' }
+        $command = (Get-CimInstance Win32_Process -Filter "ProcessId = $($running.Id)").CommandLine
+        $options = @{}
+        if (!$command -or $command -notmatch '^\s*(?:"[^"]+"|[^"\s]+)(?:\s+--config-dir\s+("[^"]+"|[^"\s]+))?\s*$') {
+            throw 'Close Pulsa before updating. Cannot safely restore the tray command.'
+        }
+        $folder = $Matches[1]
+        if ($folder) {
+            if ($folder.Trim('"') -notmatch '^(?:[a-z]:[\\/]|\\\\)') {
+                throw 'Close Pulsa before updating. The configuration folder uses a relative path.'
+            }
+            $options.ArgumentList = "--config-dir $folder"
+        }
+        if (!('PulsaTrayWindow' -as [type])) {
+            Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class PulsaTrayWindow {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr FindWindowW(string cls, string title);
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")]
+    static extern bool PostMessageW(IntPtr window, uint message, IntPtr wp, IntPtr lp);
+    public static bool Close(uint pid) {
+        IntPtr window = FindWindowW("PulsaTray", "Pulsa");
+        uint owner;
+        return window != IntPtr.Zero && GetWindowThreadProcessId(window, out owner) != 0 &&
+               owner == pid && PostMessageW(window, 0x0010, IntPtr.Zero, IntPtr.Zero); // WM_CLOSE
+    }
+}
+'@
+        }
+        if (![PulsaTrayWindow]::Close($running.Id) -or !$running.WaitForExit(10000)) {
+            throw 'Pulsa did not close. Quit it from the tray and try again.'
+        }
+        return $options
     }
     $shell = New-Object -ComObject WScript.Shell
     foreach ($link in $links) {
-        if ((Test-Path -LiteralPath $link) -and
-            (((Get-Item -LiteralPath $link -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-            $shell.CreateShortcut($link).TargetPath -ne $tray)) {
+        if (!(Test-Path -LiteralPath $link)) { continue }
+        if ((Get-Item -LiteralPath $link -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Refusing to replace another shortcut at $link"
+        }
+        $existing = $shell.CreateShortcut($link)
+        if ($existing.TargetPath -ne $tray -or $existing.Arguments) {
             throw "Refusing to replace another shortcut at $link"
         }
     }
     if ($uninstall) {
         if ($version -or $autostart) { throw 'Use --uninstall on its own' }
         if (!$installed) { return }
+        foreach ($name in $files) { Assert-PulsaAvailable $name }
         foreach ($link in $links) {
             if (Test-Path -LiteralPath $link) { Remove-Item -LiteralPath $link }
         }
@@ -141,16 +194,55 @@
             $package.Dispose()
         }
         [IO.File]::WriteAllText((Join-Path $stage $marker), $version)
-        # Keep the backup outside the scratch directory so it survives a failed rollback.
-        $previous = "$work.previous"
-        if ($installed) { [IO.Directory]::Move($target, $previous) }
-        try {
-            [IO.Directory]::Move($stage, $target)
-        } catch {
-            if ($installed) { [IO.Directory]::Move($previous, $target) }
-            throw
+        # A repeat install repairs missing shortcuts without interrupting an up-to-date tray.
+        $same = $installed -and [IO.File]::ReadAllText((Join-Path $target $marker)) -ceq $version
+        if ($same) {
+            foreach ($name in $files) {
+                $current = Join-Path $target $name
+                if (![IO.File]::Exists($current)) { $same = $false; break }
+                try {
+                    $digest = (Get-FileHash -LiteralPath $current).Hash
+                } catch {
+                    throw "Close Pulsa before updating. Cannot read $name"
+                }
+                if ($digest -ne (Get-FileHash -LiteralPath (Join-Path $stage $name)).Hash) {
+                    $same = $false
+                    break
+                }
+            }
         }
-        if ($installed) { Remove-PulsaDirectory $previous }
+        $restart = $null
+        if (!$same) {
+            if ($installed) {
+                foreach ($name in $files) {
+                    if ($name -ne 'pulsa-tray.exe') { Assert-PulsaAvailable $name }
+                }
+                $restart = Close-PulsaTray
+            }
+            # Keep the old copy outside the scratch directory until the new one starts.
+            $previous = "$work.previous"
+            try {
+                if ($installed) {
+                    Assert-PulsaAvailable 'pulsa-tray.exe'
+                    [IO.Directory]::Move($target, $previous)
+                }
+                [IO.Directory]::Move($stage, $target)
+                if ($null -ne $restart) {
+                    $started = Start-Process -FilePath $tray -WorkingDirectory $target -WindowStyle Hidden -PassThru @restart
+                    if ($started.WaitForExit(500)) { throw 'The updated Pulsa tray exited at startup.' }
+                }
+            } catch {
+                if ([IO.Directory]::Exists($previous)) {
+                    if ([IO.Directory]::Exists($target)) { [IO.Directory]::Move($target, $stage) }
+                    [IO.Directory]::Move($previous, $target)
+                }
+                if ($null -ne $restart) {
+                    Start-Process -FilePath $tray -WorkingDirectory $target -WindowStyle Hidden @restart
+                }
+                throw
+            }
+            if ($installed) { Remove-PulsaDirectory $previous }
+        }
         foreach ($link in $links) {
             if ($link -eq $links[1] -and !$autostart) { continue }
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($link))
@@ -159,7 +251,9 @@
             $shortcut.WorkingDirectory = $target
             $shortcut.Save()
         }
-        Write-Output "Installed Pulsa $version in $target. Open Pulsa from the Start menu."
+        if ($same) { Write-Output "Pulsa $version is already installed in $target." }
+        elseif ($null -ne $restart) { Write-Output "Installed Pulsa $version in $target and restarted the tray." }
+        else { Write-Output "Installed Pulsa $version in $target. Open Pulsa from the Start menu." }
     } finally {
         Remove-Item -LiteralPath $work -Recurse -Force
     }

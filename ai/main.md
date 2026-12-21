@@ -68,7 +68,7 @@ English is the language of code, comments, commit messages, issues, PRs and docu
 - `src/core/`: `pulsa-core`, the static library with no interface code; its public headers live in `src/core/include/pulsa/`.
 - `src/cli/`: `pulsa`, the command-line program.
 - `src/tray/`: `pulsa-tray-model`, the tray's shared part with no UI code, and `pulsa-tray`, the native backend of each system.
-- `src/settings/`: `pulsa-settings-model`, the settings window's shared part with no UI code, and `pulsa-settings`, the native window of each system.
+- `src/settings/`: `pulsa-settings-model`, the settings window's shared part with no UI code, the native `pulsa-settings` window and the per-user sign-in preference. Keep its login entry compatible with the installers.
 - `tests/`: the unit tests, on a small harness of their own, and their synthetic data.
 - `docs/`: documentation. `docs/brief.md` is the founding brief and `docs/design.md` the design document.
 - `prototypes/`: throwaway programs that answer a question of the design document, one folder each. They are not product code and the product never builds on them.

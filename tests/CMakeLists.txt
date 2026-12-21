@@ -13,6 +13,10 @@ add_executable(pulsa-tests
   test_tray.cpp
 )
 target_link_libraries(pulsa-tests PRIVATE pulsa-tray-model pulsa-settings-model pulsa_warnings)
+if(TARGET pulsa-startup)
+  target_link_libraries(pulsa-tests PRIVATE pulsa-startup)
+  target_compile_definitions(pulsa-tests PRIVATE PULSA_TEST_POSIX_STARTUP)
+endif()
 # A stand-in for gh, so the remote sources run the real process code with no network.
 add_executable(fake-gh fake_gh.cpp)
 target_link_libraries(fake-gh PRIVATE pulsa_warnings)

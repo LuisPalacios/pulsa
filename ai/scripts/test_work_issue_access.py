@@ -36,6 +36,8 @@ GIT_ENV = {
     "GIT_COMMITTER_EMAIL": "test@example.invalid",
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_NOSYSTEM": "1",
+    # Restoring os.environ on Windows can drop empty GIT_CONFIG_VALUE_* entries.
+    "GIT_CONFIG_COUNT": "0",
 }
 
 

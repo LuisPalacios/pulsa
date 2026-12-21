@@ -33,6 +33,20 @@ add_subdirectory(src/cli)
 add_subdirectory(src/tray)
 add_subdirectory(src/settings)
 
+# Both graphical programs carry the same application icon. The tray draws its status separately.
+foreach(program IN ITEMS pulsa-tray pulsa-settings)
+  if(WIN32)
+    target_sources(${program} PRIVATE src/tray/windows/pulsa.rc)
+    target_include_directories(${program} PRIVATE src/tray/windows)
+  elseif(APPLE)
+    set(icon "${CMAKE_CURRENT_SOURCE_DIR}/src/tray/macos/pulsa.icns")
+    target_sources(${program} PRIVATE "${icon}")
+    set_target_properties(${program} PROPERTIES RESOURCE "${icon}" MACOSX_BUNDLE_ICON_FILE pulsa.icns)
+    # Re-run the post-build signature even when only the icon changed.
+    set_property(TARGET ${program} APPEND PROPERTY LINK_DEPENDS "${icon}")
+  endif()
+endforeach()
+
 # Keep the full build identity in each executable, including the two GUI programs.
 configure_file(cmake/build-id.cpp.in "${CMAKE_BINARY_DIR}/generated/build-id.cpp" @ONLY)
 foreach(program IN ITEMS pulsa pulsa-tray pulsa-settings)

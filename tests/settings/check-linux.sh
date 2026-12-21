@@ -135,6 +135,17 @@ if [ "$real_keys" -eq 1 ]; then
   has "$trace" '^startup: enabled$' && grep -Fxq "Exec=\"$(realpath "$tray")\"" "$startup" &&
     [ "$(own_file)" = "$before" ]
   expect 'Alt+I registers the tray immediately without saving the unfinished site' $?
+  keys alt+g
+  has "$trace" '^page: GitHub$' && grep -Fq 'Paste it exactly as shown in GitHub.' "$trace"
+  expect 'Alt+G opens the GitHub import page' $?
+  keys alt+t; type_text demo-user
+  keys alt+k; type_text 'not-a-link'
+  keys Return
+  has "$trace" '^source status: The link must start' && [ "$(own_file)" = "$before" ]
+  expect 'Enter in Raw Link checks the import and leaves the site draft alone' $?
+  keys Escape
+  has "$trace" '^page: Sites$' && settings_running
+  expect 'Escape returns to Sites without closing Settings' $?
   keys alt+o
   keys Return
   has "$trace" '^status: Open sequence, step 2: '
@@ -147,7 +158,7 @@ if [ "$real_keys" -eq 1 ]; then
   keys alt+o ctrl+a; type_text '47301/udp 47302/tcp'
   keys Return
   has "$trace" '^status: Saved\.$'
-  expect 'with the step fixed, it is saved' $?
+  expect 'the site draft survives the import page and saves with the step fixed' $?
   own_file | grep -q 'name: "extra"'
   expect 'into sites.yaml' $?
   grep -q -x -F 'list: home (pulsa.yaml), lab, extra' "$trace"
@@ -186,7 +197,8 @@ expect 'the program is gone' $?
 
 if [ "$real_keys" -eq 1 ]; then
   : > "$trace"
-  "$settings" --config-dir "$folder" --trace "$trace" &
+  G_DEBUG=fatal-criticals "$settings" --config-dir "$folder" --trace "$trace" &
+  selected_pid=$!
   has "$trace" '^window: shown root=0$' || exit 1
   grep -Fxq 'startup: enabled' "$trace"
   expect 'a fresh window reads the saved login choice' $?
@@ -203,6 +215,16 @@ if [ "$real_keys" -eq 1 ]; then
   expect 'a conflicting entry survives and the window reports the failure' $?
   keys Escape
   gone settings_pids || exit 1
+  wait "$selected_pid"
+  expect 'a selected site can close without GTK errors during teardown' $?
+
+  : > "$trace"
+  "$settings" --config-dir "$work/other" --trace "$trace" &
+  custom=$!
+  has "$trace" '^window: shown root=0$' && grep -Fxq 'startup: hidden' "$trace" && grep -Fxq unrelated "$startup"
+  expect 'a custom profile omits the login preference and leaves the entry alone' $?
+  kill "$custom" 2>/dev/null
+  wait "$custom" 2>/dev/null
 fi
 
 echo
@@ -235,7 +257,7 @@ until_true() {
   for _ in $(seq 1 80); do "$@" && return 0; sleep 0.1; done
   return 1
 }
-until_true layout_has $'\tlab: '
+until_true layout_has $'\tlab$'
 expect 'the tray starts on the same folder' $?
 settings_id="$(layout | awk -F '\t' '$2 ~ /^Settings/ {print $1; exit}')"
 busctl --user call "$name" /MenuBar com.canonical.dbusmenu Event -- isvu "${settings_id:-0}" clicked s '' 0 >/dev/null 2>&1
@@ -248,14 +270,11 @@ own=1
 expect "the settings program starts as a process of its own, on the tray's folder" "$own"
 
 "$cli" --config-dir "$folder" site add later --host 192.0.2.40 --open 47401/udp >/dev/null
-sleep 1
-if layout_has $'\tlater: '; then early=1; else early=0; fi
-expect 'the tray shows no edit while the window is open' "$early"
+until_true layout_has $'\tlater$'
+expect 'the tray follows edits while Settings is still open' $?
 kill -TERM "${spid:?Missing test settings process}"
-until_true layout_has $'\tlater: '
-expect 'when it ends the tray reads the configuration again' $?
-grep -q 'the settings window closed' "$err"
-expect 'and says so' $?
+until_true grep -q 'the settings window closed' "$err" && until_true layout_has $'\tlater$'
+expect 'closing Settings rereads the configuration and keeps the new site' $?
 
 kill -USR1 "$tray_pid"
 until_true settings_running

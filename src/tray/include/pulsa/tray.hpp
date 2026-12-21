@@ -32,14 +32,21 @@ enum class IconState : std::uint8_t { unknown, closed, busy, open };
 
 std::string_view to_string(IconState state);
 
-// One entry of the menu. A separator has no label; an entry with children is a submenu.
+// Each backend advances the frame only while busy. Pixels are top-down, straight alpha, A R G B.
+inline constexpr unsigned kIconFrames = 8;
+inline constexpr unsigned kFrameMs = 100;
+std::vector<std::uint8_t> render_argb(IconState state, int size, unsigned frame = 0);
+
+// A site has a single switch. Unknown and busy never suggest a confirmed result.
+enum class SwitchState : std::uint8_t { none, off, on, unknown, busy };
+
 struct MenuItem {
     std::string id;      // empty: the entry does nothing when chosen
     std::string label;
-    std::string detail;  // a second column, such as a site's state; a backend may join it to the label
+    SwitchState switch_state = SwitchState::none;
     bool enabled = true;
     bool separator = false;
-    std::vector<MenuItem> children;
+    std::string progress;  // empty except while the switch is busy
 
     friend bool operator==(const MenuItem&, const MenuItem&) = default;
 };
@@ -52,34 +59,24 @@ struct View {
     friend bool operator==(const View&, const View&) = default;
 };
 
-using SystemTime = std::chrono::system_clock::time_point;
-
-// What the menu says of a site that comes from a source (design, section 2.4).
-struct SiteNote {
-    std::string name;
-    std::string source;
-    bool held = false;   // a change to it waits; it cannot be opened until it is accepted
-    bool stale = false;  // the source's last refresh failed, so this is the cached copy
-};
-
 struct SourceView {
-    std::vector<SiteNote> sites;
+    std::vector<std::string> held_sites;
     std::vector<std::string> problems;  // one menu line each
     std::vector<std::string> held;      // the sources with a change that waits
 };
 
 // The view of a snapshot. sites gives what the snapshot does not hold, such as whether a site has a
 // close sequence; problem, when not empty, is a configuration error the menu shows on its own line;
-// sources marks the sites of the sources and offers to accept a change that waits.
-View build_view(const Snapshot& snapshot, const std::vector<Site>& sites, std::string_view problem, SystemTime now,
+// sources lists held sites and offers to accept pending changes.
+View build_view(const Snapshot& snapshot, const std::vector<Site>& sites, std::string_view problem,
                 const SourceView& sources = {});
 
 // What a menu identifier asks for.
-enum class Verb : std::uint8_t { open, again, close, check, reload, settings, quit, accept };
+enum class Verb : std::uint8_t { open, close, settings, quit, accept };
 
 struct Action {
-    Verb verb = Verb::reload;
-    std::string site;  // empty for reload, settings and quit; the source's name for accept
+    Verb verb;
+    std::string site;  // empty for settings and quit; the source's name for accept
 
     friend bool operator==(const Action&, const Action&) = default;
 };
@@ -92,7 +89,6 @@ struct ControllerOptions {
     ServiceOptions service;
     MonitorOptions monitor;
     bool watch_network = true;
-    std::function<SystemTime()> now = std::chrono::system_clock::now;
     // What reads the GitHub sources, on a thread of its own, at start and on reload.
     std::function<std::unique_ptr<Fetcher>()> fetcher = [] { return std::make_unique<GhFetcher>(); };
     // How often the folder is looked at, so a change the settings window or an editor makes shows

@@ -7,6 +7,8 @@
   <string>io.github.luispalacios.pulsa-tray</string>
   <key>CFBundleName</key>
   <string>Pulsa</string>
+  <key>CFBundleIconFile</key>
+  <string>${MACOSX_BUNDLE_ICON_FILE}</string>
   <key>CFBundleExecutable</key>
   <string>pulsa-tray</string>
   <key>CFBundlePackageType</key>

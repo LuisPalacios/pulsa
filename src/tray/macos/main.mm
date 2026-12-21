@@ -1,27 +1,28 @@
 // pulsa-tray on macOS: a thin AppKit layer over the tray controller (design, section 4.2).
 //
-// - An NSStatusItem with a template image, so the system tints it for a light or a dark menu bar,
-//   and LSUIElement in the bundle, so there is no Dock icon.
-// - Any click opens the menu. It is rebuilt from the controller's view whenever a view arrives, and
-//   again in menuNeedsUpdate:, so an estimate of time left is current when it opens.
+// - An NSStatusItem with the shared colour logo. Only the busy state animates.
+// - LSUIElement in the bundle keeps the tray out of the Dock.
+// - Any click toggles a popover. A site's entire row toggles it and leaves the panel open.
 // - The controller calls the presenter on the core's thread: the view is copied to the main queue.
-// - SIGHUP reloads the configuration and SIGTERM quits, as the menu entries do; SIGUSR1 opens the
-//   settings window, as "Settings" does.
+// - SIGHUP reloads the configuration, SIGTERM quits and SIGUSR1 opens the settings window.
 // - "Settings" opens the bundled helper (a sibling in the build tree) on the same configuration
 //   folder. I read the configuration again when that application ends.
-// - --trace FILE writes the menu as it is built, one entry per line, for scripted checks.
+// - --trace FILE writes the panel as it is built, one entry per line, for scripted checks.
 #import <AppKit/AppKit.h>
 
 #include <signal.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <vector>
 
 #include "pulsa/paths.hpp"
 #include "pulsa/tray.hpp"
@@ -29,6 +30,7 @@
 namespace {
 
 using pulsa::tray::IconState;
+using pulsa::tray::SwitchState;
 
 NSString* ns(std::string_view text) {
     return [[NSString alloc] initWithBytes:text.data() length:text.size() encoding:NSUTF8StringEncoding];
@@ -36,45 +38,31 @@ NSString* ns(std::string_view text) {
 
 std::string str(NSString* text) { return text == nil ? std::string{} : std::string{text.UTF8String}; }
 
-// Four shapes in one colour: a template image can differ in shape only.
-NSImage* make_icon(IconState state) {
-    NSImage* image = [NSImage imageWithSize:NSMakeSize(18, 18)
-                                    flipped:NO
-                             drawingHandler:^BOOL(NSRect bounds) {
-                                 NSRect box = NSInsetRect(bounds, 2.5, 2.5);
-                                 NSPoint centre = NSMakePoint(NSMidX(box), NSMidY(box));
-                                 CGFloat radius = NSWidth(box) / 2;
-                                 [[NSColor blackColor] set];
-                                 switch (state) {
-                                     case IconState::open:
-                                         [[NSBezierPath bezierPathWithOvalInRect:box] fill];
-                                         break;
-                                     case IconState::closed: {
-                                         NSBezierPath* ring = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(box, 1.1, 1.1)];
-                                         ring.lineWidth = 2.2;
-                                         [ring stroke];
-                                         break;
-                                     }
-                                     case IconState::busy: {
-                                         NSBezierPath* pie = [NSBezierPath bezierPath];
-                                         [pie moveToPoint:centre];
-                                         [pie appendBezierPathWithArcWithCenter:centre radius:radius startAngle:90 endAngle:360];
-                                         [pie closePath];
-                                         [pie fill];
-                                         break;
-                                     }
-                                     case IconState::unknown: {
-                                         NSBezierPath* ring = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(box, 0.8, 0.8)];
-                                         ring.lineWidth = 1.6;
-                                         [ring stroke];
-                                         NSRect dot = NSMakeRect(centre.x - 2, centre.y - 2, 4, 4);
-                                         [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
-                                         break;
-                                     }
-                                 }
-                                 return YES;
-                             }];
-    [image setTemplate:YES];  // "template" is a C++ keyword, so no dot syntax here
+// Both resolutions occupy 18 points. Each bitmap owns a copy of the renderer's straight ARGB bytes.
+NSImage* make_icon(IconState state, unsigned frame) {
+    constexpr int kPoints = 18;
+    NSImage* image = [[NSImage alloc] initWithSize:NSMakeSize(kPoints, kPoints)];
+    [image setTemplate:NO];
+    for (int pixels : {kPoints, 2 * kPoints}) {
+        NSBitmapImageRep* bitmap = [[NSBitmapImageRep alloc]
+            initWithBitmapDataPlanes:nullptr
+                          pixelsWide:pixels
+                          pixelsHigh:pixels
+                       bitsPerSample:8
+                     samplesPerPixel:4
+                            hasAlpha:YES
+                            isPlanar:NO
+                      colorSpaceName:NSCalibratedRGBColorSpace
+                        bitmapFormat:NSBitmapFormatAlphaFirst | NSBitmapFormatAlphaNonpremultiplied
+                         bytesPerRow:pixels * 4
+                        bitsPerPixel:32];
+        if (bitmap.bitmapData != nullptr) {
+            const auto argb = pulsa::tray::render_argb(state, pixels, frame);
+            std::memcpy(bitmap.bitmapData, argb.data(), argb.size());
+            bitmap.size = image.size;
+            [image addRepresentation:bitmap];
+        }
+    }
     return image;
 }
 
@@ -85,7 +73,128 @@ struct Options {
 
 }  // namespace
 
-@interface PulsaTray : NSObject <NSApplicationDelegate, NSMenuDelegate>
+// Flip the document so the first row stays at the top even when the list needs a scrollbar.
+@interface PulsaRows : NSView
+@end
+
+@implementation PulsaRows
+- (BOOL)isFlipped { return YES; }
+@end
+
+// A button keeps its target, keyboard focus and place in the scroll view through state changes.
+// I draw the switch in the same button so the entire row has one action and one accessible name.
+@interface PulsaRow : NSButton
+@property(nonatomic, weak) NSPopover* panel;
+@property(nonatomic, readonly) SwitchState switchState;
+@property(nonatomic, copy) NSString* command;
+@property(nonatomic, copy) NSString* progress;
+@property(nonatomic) unsigned phase;
+- (void)update:(const pulsa::tray::MenuItem&)entry;
+@end
+
+@implementation PulsaRow
+
+- (void)update:(const pulsa::tray::MenuItem&)entry {
+    self.title = ns(entry.label);
+    self.command = ns(entry.id);
+    self.progress = ns(entry.progress);
+    self.enabled = entry.enabled;
+    _switchState = entry.switch_state;
+    NSString* status = @"";
+    switch (_switchState) {
+        case SwitchState::on: status = @"Open"; break;
+        case SwitchState::off: status = @"Closed"; break;
+        case SwitchState::unknown: status = @"Unknown"; break;
+        case SwitchState::busy: status = self.progress; break;
+        case SwitchState::none: break;
+    }
+    [self setAccessibilityLabel:status.length ? [NSString stringWithFormat:@"%@, %@", self.title, status] : self.title];
+    self.needsDisplay = YES;
+}
+
+- (BOOL)acceptsFirstResponder { return self.enabled; }
+
+- (void)drawFocusRingMask {
+    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:6 yRadius:6] fill];
+}
+
+- (void)keyDown:(NSEvent*)event {
+    NSString* keys = event.charactersIgnoringModifiers;
+    unichar key = keys.length ? [keys characterAtIndex:0] : 0;
+    if (key == 0x1b) {
+        [self.panel performClose:self];
+    } else if (key == '\r' || key == NSEnterCharacter || key == ' ') {
+        if (self.enabled && !event.isARepeat) {
+            [self performClick:self];
+        }
+    } else if (key == NSDownArrowFunctionKey || key == NSUpArrowFunctionKey || key == '\t' || key == NSBackTabCharacter) {
+        // Arrow navigation also works when the system's Tab navigation skips buttons.
+        NSArray<NSView*>* rows = self.superview.subviews;
+        NSUInteger index = [rows indexOfObjectIdenticalTo:self];
+        const bool back = key == NSUpArrowFunctionKey || key == NSBackTabCharacter ||
+                          (key == '\t' && (event.modifierFlags & NSEventModifierFlagShift));
+        for (NSUInteger i = 0; i < rows.count; ++i) {
+            index = (index + (back ? rows.count - 1 : 1)) % rows.count;
+            NSView* row = rows[index];
+            if ([row isKindOfClass:PulsaRow.class] && row.acceptsFirstResponder && [self.window makeFirstResponder:row]) {
+                [row scrollRectToVisible:row.bounds];
+                break;
+            }
+        }
+    } else {
+        [super keyDown:event];
+    }
+}
+
+- (void)drawRect:(NSRect)dirty {
+    if (self.highlighted) {
+        [NSColor.quaternaryLabelColor setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:6 yRadius:6] fill];
+    }
+    NSRect text = NSInsetRect(self.bounds, 10, 0);
+    if (_switchState != SwitchState::none) {
+        NSRect track = NSMakeRect(NSMaxX(text) - 32, NSMidY(text) - 9, 32, 18);
+        NSColor* color = NSColor.systemGrayColor;
+        CGFloat offset = 0;
+        if (_switchState == SwitchState::on) {
+            color = [NSColor colorWithSRGBRed:39 / 255.0 green:133 / 255.0 blue:92 / 255.0 alpha:1];
+            offset = 7;
+        } else if (_switchState == SwitchState::off) {
+            color = [NSColor colorWithSRGBRed:183 / 255.0 green:93 / 255.0 blue:97 / 255.0 alpha:1];
+            offset = -7;
+        } else if (_switchState == SwitchState::busy) {
+            color = [NSColor colorWithSRGBRed:140 / 255.0 green:191 / 255.0 blue:195 / 255.0 alpha:1];
+            offset = -7 * std::cos(2 * std::numbers::pi * self.phase / pulsa::tray::kIconFrames);
+        }
+        [color setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:track xRadius:9 yRadius:9] fill];
+        [NSColor.whiteColor setFill];
+        NSRect thumb = NSMakeRect(NSMidX(track) + offset - 7, NSMinY(track) + 2, 14, 14);
+        [[NSBezierPath bezierPathWithOvalInRect:thumb] fill];
+        text.size.width -= 42;
+    }
+    if (self.progress.length) {
+        NSDictionary* style = @{NSFontAttributeName: [NSFont systemFontOfSize:11],
+                                NSForegroundColorAttributeName: NSColor.secondaryLabelColor};
+        NSSize size = [self.progress sizeWithAttributes:style];
+        [self.progress drawAtPoint:NSMakePoint(NSMaxX(text) - size.width, NSMidY(text) - size.height / 2)
+                    withAttributes:style];
+        text.size.width -= size.width + 10;
+    }
+    NSMutableParagraphStyle* paragraph = [[NSMutableParagraphStyle alloc] init];
+    paragraph.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSColor* ink = self.enabled || self.progress.length ? NSColor.labelColor : NSColor.secondaryLabelColor;
+    NSDictionary* style = @{NSFontAttributeName: [NSFont systemFontOfSize:13], NSForegroundColorAttributeName: ink,
+                            NSParagraphStyleAttributeName: paragraph};
+    NSSize size = [self.title sizeWithAttributes:style];
+    text.origin.y = NSMidY(text) - size.height / 2;
+    text.size.height = size.height;
+    [self.title drawInRect:text withAttributes:style];
+}
+
+@end
+
+@interface PulsaTray : NSObject <NSApplicationDelegate>
 - (instancetype)initWithFolder:(std::filesystem::path)folder trace:(std::string)trace;
 @end
 
@@ -95,8 +204,11 @@ struct Options {
     std::unique_ptr<pulsa::Network> _network;
     std::unique_ptr<pulsa::tray::TrayController> _controller;
     NSStatusItem* _item;
-    NSMenu* _menu;
-    std::vector<std::string> _ids;  // the identifier of each entry, by its tag minus one
+    NSPopover* _panel;
+    PulsaRows* _rows;
+    NSMutableDictionary<NSNumber*, NSImage*>* _icons;
+    NSTimer* _animation;
+    unsigned _frame;
     std::optional<pulsa::tray::View> _shown;
     dispatch_source_t _hangup;
     dispatch_source_t _terminate;
@@ -114,12 +226,25 @@ struct Options {
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification*)notification {
+    _icons = [NSMutableDictionary dictionary];
     _item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
-    _menu = [[NSMenu alloc] initWithTitle:@"Pulsa"];
-    _menu.delegate = self;
-    _menu.autoenablesItems = NO;
-    // With a menu attached, any click on the item opens it: the one interaction all systems share.
-    _item.menu = _menu;
+    _item.button.target = self;
+    _item.button.action = @selector(togglePanel:);
+    [_item.button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
+
+    _panel = [[NSPopover alloc] init];
+    _panel.behavior = NSPopoverBehaviorTransient;
+    _panel.animates = NO;
+    NSViewController* content = [[NSViewController alloc] init];
+    NSScrollView* scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 344, 100)];
+    scroll.drawsBackground = NO;
+    scroll.hasVerticalScroller = YES;
+    scroll.autohidesScrollers = YES;
+    _rows = [[PulsaRows alloc] initWithFrame:NSMakeRect(0, 0, scroll.contentSize.width, 0)];
+    _rows.autoresizingMask = NSViewWidthSizable;
+    scroll.documentView = _rows;
+    content.view = scroll;
+    _panel.contentViewController = content;
 
     _network = pulsa::system_network();
     __weak PulsaTray* weakSelf = self;
@@ -136,6 +261,7 @@ struct Options {
 }
 
 - (void)applicationWillTerminate:(NSNotification*)notification {
+    [_animation invalidate];
     // The controller stops the core's thread and the monitor before the network goes.
     _controller.reset();
     _network.reset();
@@ -143,7 +269,15 @@ struct Options {
     [self trace:"stop: item removed"];
 }
 
-// SIGHUP and SIGTERM, read on the main queue instead of in a signal handler.
+- (void)reload {
+    if (_controller != nullptr) {
+        _controller->reload();
+        [self apply:_controller->view()];
+        [self trace:"configuration: reloaded"];
+    }
+}
+
+// Read signals on the main queue instead of in a signal handler.
 - (void)watchSignals {
     signal(SIGHUP, SIG_IGN);
     signal(SIGTERM, SIG_IGN);
@@ -151,7 +285,7 @@ struct Options {
     __weak PulsaTray* weakSelf = self;
     _hangup = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGHUP, 0, dispatch_get_main_queue());
     dispatch_source_set_event_handler(_hangup, ^{
-        [weakSelf choose:"reload"];
+        [weakSelf reload];
     });
     dispatch_resume(_hangup);
     _terminate = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
@@ -177,7 +311,7 @@ struct Options {
                     NSRunningApplication* ended = note.userInfo[NSWorkspaceApplicationKey];
                     if ([ended.bundleIdentifier isEqualToString:@"io.github.luispalacios.pulsa-settings"]) {
                         [weakSelf trace:"settings: ended"];
-                        [weakSelf choose:"reload"];
+                        [weakSelf reload];
                     }
                 }];
 }
@@ -214,73 +348,150 @@ struct Options {
     }
 }
 
+- (void)showIcon:(IconState)state {
+    NSNumber* key = @(static_cast<unsigned>(state) * pulsa::tray::kIconFrames + _frame);
+    if (_icons[key] == nil) {
+        _icons[key] = make_icon(state, _frame);
+    }
+    _item.button.image = _icons[key];
+}
+
+- (void)advanceIcon:(NSTimer*)timer {
+    _frame = (_frame + 1) % pulsa::tray::kIconFrames;
+    [self showIcon:IconState::busy];
+    if (_panel.isShown) {
+        for (NSView* row in _rows.subviews) {
+            if ([row isKindOfClass:PulsaRow.class] && ((PulsaRow*)row).switchState == SwitchState::busy) {
+                ((PulsaRow*)row).phase = _frame;
+                row.needsDisplay = YES;
+            }
+        }
+    }
+}
+
 - (void)apply:(const pulsa::tray::View&)view {
     if (_controller == nullptr || (_shown && *_shown == view)) {
         return;
     }
+    if (!_shown || _shown->icon != view.icon) {
+        [_animation invalidate];
+        _animation = nil;
+        _frame = 0;
+        [self showIcon:view.icon];
+        if (view.icon == IconState::busy) {
+            _animation = [NSTimer timerWithTimeInterval:pulsa::tray::kFrameMs / 1000.0
+                                                 target:self
+                                               selector:@selector(advanceIcon:)
+                                               userInfo:nil
+                                                repeats:YES];
+            [NSRunLoop.mainRunLoop addTimer:_animation forMode:NSRunLoopCommonModes];
+        }
+    }
     _shown = view;
-    _item.button.image = make_icon(view.icon);
     _item.button.toolTip = ns(view.tooltip);
     [_item.button setAccessibilityLabel:ns(view.tooltip)];
     [self build:view];
 }
 
-- (void)menuNeedsUpdate:(NSMenu*)menu {
-    if (menu == _menu && _controller != nullptr) {
-        // The view is built now, so an estimate of time left is current.
-        _shown = _controller->view();
-        [self build:*_shown];
+- (void)togglePanel:(NSStatusBarButton*)button {
+    if (_panel.isShown) {
+        [_panel performClose:self];
+        return;
     }
-}
-
-- (void)append:(const std::vector<pulsa::tray::MenuItem>&)items to:(NSMenu*)menu line:(std::string&)line {
-    const char* comma = "";
-    for (const auto& entry : items) {
-        if (entry.separator) {
-            [menu addItem:[NSMenuItem separatorItem]];
-            continue;
+    [self apply:_controller->view()];
+    [NSApp activate];
+    [_panel showRelativeToRect:button.bounds ofView:button preferredEdge:NSMinYEdge];
+    [_rows.window makeKeyWindow];
+    for (NSView* row in _rows.subviews) {
+        if ([row isKindOfClass:PulsaRow.class] && row.acceptsFirstResponder) {
+            [_rows.window makeFirstResponder:row];
+            break;
         }
-        std::string title = entry.detail.empty() ? entry.label : entry.label + ": " + entry.detail;
-        NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:ns(title) action:nil keyEquivalent:@""];
-        item.enabled = entry.enabled;
-        if (!entry.children.empty()) {
-            NSMenu* sub = [[NSMenu alloc] initWithTitle:ns(entry.label)];
-            sub.autoenablesItems = NO;
-            std::string children;
-            [self append:entry.children to:sub line:children];
-            item.submenu = sub;
-            title += " > " + children;
-        } else if (!entry.id.empty()) {
-            _ids.push_back(entry.id);
-            item.tag = static_cast<NSInteger>(_ids.size());
-            item.target = self;
-            item.action = @selector(menuAction:);
-        }
-        [menu addItem:item];
-        line += comma + title;
-        comma = ", ";
     }
 }
 
 - (void)build:(const pulsa::tray::View&)view {
-    [_menu removeAllItems];
-    _ids.clear();
-    std::string ignored;
-    [self append:view.menu to:_menu line:ignored];
+    // Reuse the controls for ordinary updates, including a change from open to close.
+    NSArray<NSView*>* old = [_rows.subviews copy];
+    CGFloat y = 8;
+    NSUInteger index = 0;
+    for (const auto& entry : view.menu) {
+        NSView* row = index < old.count ? old[index] : nil;
+        NSView* next;
+        CGFloat height = 32;
+        if (entry.separator) {
+            NSBox* rule = [row isKindOfClass:NSBox.class] ? (NSBox*)row : [[NSBox alloc] init];
+            rule.boxType = NSBoxSeparator;
+            next = rule;
+            height = 1;
+            y += 5;
+        } else if (entry.id.empty() && entry.switch_state == SwitchState::none) {
+            NSTextField* label = [row isKindOfClass:NSTextField.class] ? (NSTextField*)row :
+                [NSTextField labelWithString:@""];
+            label.stringValue = ns(entry.label);
+            label.font = index == 0 ? [NSFont boldSystemFontOfSize:14] : [NSFont systemFontOfSize:12];
+            label.textColor = index == 0 ? NSColor.labelColor : NSColor.secondaryLabelColor;
+            label.lineBreakMode = NSLineBreakByWordWrapping;
+            label.maximumNumberOfLines = 0;
+            label.preferredMaxLayoutWidth = NSWidth(_rows.bounds) - 36;
+            height = label.fittingSize.height;
+            y += 6;
+            next = label;
+        } else {
+            PulsaRow* button = [row isKindOfClass:PulsaRow.class] ? (PulsaRow*)row : [[PulsaRow alloc] init];
+            button.bordered = NO;
+            button.focusRingType = NSFocusRingTypeExterior;
+            button.panel = _panel;
+            button.target = self;
+            button.action = @selector(rowAction:);
+            button.phase = _frame;
+            [button update:entry];
+            next = button;
+        }
+        const CGFloat margin = [next isKindOfClass:PulsaRow.class] ? 8 : 18;
+        next.frame = NSMakeRect(margin, y, NSWidth(_rows.bounds) - margin * 2, height);
+        next.autoresizingMask = NSViewWidthSizable;
+        if (row == nil) {
+            [_rows addSubview:next];
+        } else if (next != row) {
+            [_rows replaceSubview:row with:next];
+        }
+        y += height + (entry.separator ? 5 : entry.id.empty() ? 6 : 0);
+        ++index;
+    }
+    while (index < old.count) {
+        [old[index++] removeFromSuperview];
+    }
+    const CGFloat height = y + 8;
+    if (NSHeight(_rows.frame) != height) {
+        [_rows setFrameSize:NSMakeSize(NSWidth(_rows.bounds), height)];
+        _panel.contentSize = NSMakeSize(344, std::min(height, 450.0));
+    }
     if (_trace.empty()) {
         return;
     }
-    // One line per entry of the menu itself, read back from the NSMenu that was just built.
+    // Read back the live controls without opening the panel or requiring accessibility permission.
+    [self trace:NSHeight(_rows.frame) > _panel.contentSize.height ? "panel: scrollable" : "panel: fits"];
+    NSImage* image = _item.button.image;
     [self trace:std::string{"icon: "} + std::string{pulsa::tray::to_string(view.icon)} + " template=" +
-                (_item.button.image.isTemplate ? "1" : "0")];
-    for (NSMenuItem* item in _menu.itemArray) {
-        std::string line = item.isSeparatorItem ? std::string{"---"} : str(item.title);
-        if (item.submenu != nil) {
-            line += " >";
-            const char* separator = " ";
-            for (NSMenuItem* child in item.submenu.itemArray) {
-                line += separator + str(child.title);
-                separator = ", ";
+                (image.isTemplate ? "1" : "0") + " pixels=" + std::to_string(image.representations.firstObject.pixelsWide) +
+                "," + std::to_string(image.representations.lastObject.pixelsWide) + " animated=" +
+                (_animation.isValid ? "1" : "0")];
+    for (NSView* row in _rows.subviews) {
+        std::string line = "---";
+        if ([row isKindOfClass:NSTextField.class]) {
+            line = str(((NSTextField*)row).stringValue);
+        } else if ([row isKindOfClass:PulsaRow.class]) {
+            PulsaRow* button = (PulsaRow*)row;
+            line = str(button.title);
+            if (button.switchState != SwitchState::none) {
+                line += button.switchState == SwitchState::on ? " [on" :
+                        button.switchState == SwitchState::off ? " [off" :
+                        button.switchState == SwitchState::busy ? " [busy" : " [neutral";
+                line += button.enabled && button.action == @selector(rowAction:) ? " enabled]" : " disabled]";
+                if (button.progress.length) {
+                    line += " " + str(button.progress);
+                }
             }
         }
         [self trace:"menu: " + line];
@@ -288,15 +499,16 @@ struct Options {
     [self trace:"menu-end"];
 }
 
-- (void)menuAction:(NSMenuItem*)sender {
-    auto index = static_cast<std::size_t>(sender.tag);
-    if (index == 0 || index > _ids.size()) {
-        return;
+- (void)rowAction:(PulsaRow*)button {
+    if (button.enabled) {
+        [self choose:str(button.command)];
     }
-    [self choose:_ids[index - 1]];
 }
 
 - (void)choose:(const std::string&)id {
+    if (!id.starts_with("open:") && !id.starts_with("close:")) {
+        [_panel close];
+    }
     if (id == "quit") {
         [NSApp terminate:nil];
         return;

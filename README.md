@@ -1,4 +1,4 @@
-# Pulsa
+# <img src="src/tray/linux/pulsa.svg" width="40" height="40" alt="" /> Pulsa
 
 A port knocking client that lives in the system tray, for Windows, macOS and Linux.
 
@@ -6,7 +6,7 @@ Pulsa comes from the Latin _pulsare_, to knock on a door. In Spanish it is also 
 
 ## Status
 
-Pulsa has an approved design and the code of its first phase: a core that loads the configuration, knocks and confirms with a probe, and a CLI over it. The tray runs on Windows, macOS and Linux, with a settings window that adds, edits and removes sites. Sites can also come from a file in a private GitHub repository, read through the `gh` session of the PC, with a cache for offline use and a review of any change to a known site. Adding one takes the `gh` account and the link to the file: `pulsa source add <account> <link>`, or the Sources section of the settings window, which reads the file at once and says whether it worked.
+Pulsa has an approved design and the code of its first phase: a core that loads the configuration, knocks and confirms with a probe, and a CLI over it. The tray runs on Windows, macOS and Linux, with a settings window that adds, edits and removes sites. Sites can also come from a file in a private GitHub repository, read through the `gh` session of the PC, with a cache for offline use and a review of any change to a known site.
 
 [The founding brief](docs/brief.md) (in Spanish) says what the project is, and [the design document](docs/design.md) answers it. I approved it on 2026-12-19.
 
@@ -32,11 +32,27 @@ bash <(curl -fsSL https://raw.githubusercontent.com/LuisPalacios/pulsa/main/scri
 
 On macOS, open Pulsa in Applications or your own Applications folder. On Linux, open Pulsa in the desktop menu. I test against Ubuntu 24.04 with libsystemd for the tray and GTK 4 for Settings. Add `~/.local/bin` to your shell's `PATH` for the CLI.
 
+### Use the tray
+
+Click the Pulsa icon, then click anywhere on a site's row to open or close it. On Windows and macOS the panel stays open. The switch is muted red when closed and green once a probe confirms access. It moves on a turquoise background while the row shows **Connecting…**, **Disconnecting…** or **Checking…**. Click outside the panel or press Escape to dismiss it.
+
+On Linux the desktop controls the switch appearance and when the menu closes. Pulsa shows progress beside the site name. On all three systems a neutral switch means Pulsa has no confirmed result. A busy site, a pending source change or an open site without a close sequence disables the switch.
+
+The white P stays in place. A red ring means all sites are closed. The turquoise centre animates while Pulsa works. A green dot means at least one site is open. A grey dash means the overall state is unknown.
+
+Pulsa picks up local edits automatically. It refreshes GitHub sources at startup, when you close **Settings** and when you change the source definitions. To refresh on demand, run `pulsa source refresh`.
+
+### Manage sites
+
+Open **Settings** from the tray. Under **Sites**, a green dot means open, a muted red dot means closed and a light turquoise dot means work is in progress. A grey dot means there is no current confirmation. Settings reads the tray's state without sending another probe.
+
+Choose **Import sites from GitHub**, enter the **gh Account** and paste the file page or raw URL in **Raw Link**. Select **Import**. Pulsa reads the file using that account's local `gh` session. Select an entry under **Saved imports** to update or remove it. Choose **New** to clear the fields or **Close** to return to your site edit. You can also use `pulsa source add <account> <link>`.
+
 ### Start at sign-in
 
-Open **Settings** from the tray and select **Start Pulsa when I sign in**. The checkbox takes effect at the next sign-in, even if you leave a site edit unsaved. Clear it to turn startup off. It defaults to off and applies to the default configuration folder.
+The installer enables **Start Pulsa when I sign in** on a fresh install. To turn it off, open **Settings** from the tray and clear the checkbox. Settings applies your choice immediately, even with an unsaved site edit. A separate profile started with `--config-dir` hides this setting.
 
-On v0.1.0, which predates the checkbox, run the saved installer with `--autostart` to enable startup.
+Running the installer again keeps your choice, including when you upgrade. Pass `--autostart` to explicitly turn it back on. A full uninstall followed by a new install starts with the checkbox selected again.
 
 ### Updates and manual downloads
 

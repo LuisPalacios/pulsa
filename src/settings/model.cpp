@@ -162,7 +162,22 @@ std::optional<std::string> Editor::load() {
         entries_.push_back({site.site.name, site.origin, site.source});
         sites_.push_back(std::move(site.site));
     }
+    state_keys_ = site_state_keys(sites_);
+    refresh_states();
     return std::nullopt;
+}
+
+bool Editor::refresh_states() {
+    auto states = read_site_states(folder_, state_keys_);
+    if (states == states_) {
+        return false;
+    }
+    states_ = std::move(states);
+    return true;
+}
+
+SiteState Editor::state(std::size_t index) const {
+    return index < states_.size() ? states_[index] : SiteState::unknown;
 }
 
 std::optional<std::size_t> Editor::source_index(std::string_view name) const {
@@ -240,9 +255,7 @@ std::string Editor::note(std::optional<std::size_t> index) const {
         return {};
     }
     if (entries_[*index].origin == SiteOrigin::source) {
-        return "This site comes from the source " + entries_[*index].source +
-               ", which Pulsa reads and never changes. Change it where the source keeps it, or the source "
-               "itself under Sources.";
+        return "This site comes from the source " + entries_[*index].source + ". Edit it in the original file.";
     }
     return "This site is written by hand in " + std::string{kHandFileName} +
            ", which Pulsa never changes. Edit that file to change it.";

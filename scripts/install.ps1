@@ -194,7 +194,7 @@ public static class PulsaTrayWindow {
             $package.Dispose()
         }
         [IO.File]::WriteAllText((Join-Path $stage $marker), $version)
-        # A repeat install repairs missing shortcuts without interrupting an up-to-date tray.
+        # A repeat install repairs the Start menu shortcut without interrupting an up-to-date tray.
         $same = $installed -and [IO.File]::ReadAllText((Join-Path $target $marker)) -ceq $version
         if ($same) {
             foreach ($name in $files) {
@@ -244,7 +244,8 @@ public static class PulsaTrayWindow {
             if ($installed) { Remove-PulsaDirectory $previous }
         }
         foreach ($link in $links) {
-            if ($link -eq $links[1] -and !$autostart) { continue }
+            # I enable startup on first install. After that, a missing shortcut means the user opted out.
+            if ($link -eq $links[1] -and $installed -and !$autostart) { continue }
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($link))
             $shortcut = $shell.CreateShortcut($link)
             $shortcut.TargetPath = $tray

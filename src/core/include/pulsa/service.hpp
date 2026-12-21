@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -27,11 +28,15 @@
 
 namespace pulsa {
 
+// Opening and closing both start by checking the site. Keep the requested operation through every step.
+enum class Operation : std::uint8_t { check, open, open_again, close };
+
 // One site in a snapshot: one status per family it was last tried over, or one unknown status before.
 struct SiteView {
     std::string name;
     std::vector<Status> statuses;
     bool busy = false;  // a command is queued or running
+    std::optional<Operation> operation = std::nullopt;
 };
 
 struct Snapshot {
@@ -72,7 +77,7 @@ public:
     // The local network changed or the machine woke up.
     void network_changed();
 
-    // The latest snapshot, for a caller that did not keep the observer's.
+    // The current state, including commands accepted since the last observer notification.
     std::shared_ptr<const Snapshot> snapshot() const;
 
 private:

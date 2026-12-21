@@ -33,6 +33,7 @@ folder="$work/config"
 err="$work/stderr.log"
 watcher_pid=""
 tray_pid=""
+temporary_listener=""
 
 pass=0
 fail=0
@@ -62,13 +63,15 @@ listener=$!
 cleanup() {
   [ -n "$tray_pid" ] && kill "$tray_pid" 2>/dev/null
   [ -n "$watcher_pid" ] && kill "$watcher_pid" 2>/dev/null
+  [ -n "$temporary_listener" ] && kill "$temporary_listener" 2>/dev/null
   kill "$listener" 2>/dev/null
   [ -n "$work" ] && [ -d "$work" ] && rm -rf "$work"
 }
 trap cleanup EXIT
 
 "$cli" --config-dir "$folder" site add listening --host 127.0.0.1 --open 47001/udp --probe-port "$open_port" >/dev/null
-"$cli" --config-dir "$folder" site add silent --host 127.0.0.1 --open 47001/udp,47002/udp --probe-port "$closed_port" >/dev/null
+"$cli" --config-dir "$folder" site add silent --host 127.0.0.1 --open 47001/udp,47002/udp \
+  --delay 1s --close 47003/udp,47004/udp --probe-port "$closed_port" >/dev/null
 
 if [ -n "$private" ]; then
   # shellcheck disable=SC2046 # pkg-config prints several flags that must split into words
@@ -111,50 +114,93 @@ is_menu=1
 expect 'ItemIsMenu: any click opens the menu' "$is_menu"
 property IconPixmap | grep -q '^a(iiay) 5 16 16 '
 expect 'the icon is a pixmap in five sizes' $?
+property ToolTip | grep -q ' "Pulsa" ""$'
+expect 'the tooltip says Pulsa once' $?
 
-# The layout as JSON, flattened to "id<TAB>label<TAB>enabled" lines, children after their parent.
+# Read the same fields as a host, and reject submenus even if they have no entries yet.
 layout() {
   busctl --user --json=short call "$name" /MenuBar com.canonical.dbusmenu GetLayout -- iias 0 -1 0 2>/dev/null |
     python3 -c '
 import json, sys
-def walk(node, depth):
-    nid, props, children = node
+for row in json.load(sys.stdin)["data"][1][2]:
+    nid, props, children = row["data"]
+    if children or props.get("children-display", {}).get("data"):
+        sys.exit("unexpected submenu")
     label = props.get("label", {}).get("data", "---" if props.get("type", {}).get("data") == "separator" else "")
     enabled = props.get("enabled", {}).get("data", True)
-    if depth > 0:
-        indent = "  " * (depth - 1)
-        print(f"{nid}\t{indent}{label}\t{enabled}")
-    for child in children:
-        walk(child["data"], depth + 1)
-walk(json.load(sys.stdin)["data"][1], 0)'
+    toggle = props.get("toggle-type", {}).get("data", "")
+    state = props.get("toggle-state", {}).get("data", "")
+    print(f"{nid}\t{label}\t{enabled}\t{toggle}\t{state}")'
 }
 layout_has() { layout | grep -q -- "$1"; }
-id_of() { # the id of the first entry whose label matches, after the first entry that matches $1
-  layout | awk -F '\t' -v after="$1" -v want="$2" '$2 ~ after {seen=1; next} seen && $2 ~ want {print $1; exit}'
+id_of() { layout | awk -F '\t' -v want="$1" '$2 == want {print $1; exit}'; }
+menu_call() { busctl --user call "$name" /MenuBar com.canonical.dbusmenu "$@"; }
+click() { menu_call Event -- isvu "$1" clicked s '' 0 >/dev/null; }
+revision() { menu_call GetLayout -- iias 0 0 0 | awk '{print $2}'; }
+frame_changed() {
+  local next
+  next="$(property IconPixmap)" && [ "$next" != "$1" ]
 }
 
-until_true layout_has 'Pulsa: 1 open, 1 closed, 0 unknown'
-expect 'the check at start gives one open and one closed' $?
+until_true layout_has $'\tsilent\tTrue\tcheckmark\t0$'
+expect 'the silent site starts off' $?
 layout | sed 's/^/        /'
-layout_has $'\tlistening: open\t'
-expect 'the listening site is open' $?
-no_close=1
-children="$(layout | grep -A2 $'\tlistening: open' | tail -2)"
-[ -n "$children" ] && ! grep -q 'Close' <<<"$children" && no_close=0
-expect 'and offers no Close without a close sequence' "$no_close" "$(tr '\n\t' ', ' <<<"$children")"
-layout_has $'\tsilent: closed\t'
-expect 'the other site is closed' $?
+[ "$(layout | cut -f2)" = $'Pulsa\n---\nlistening\nsilent\n---\nSettings…\nQuit' ]
+flat=$?
+expect 'the menu has just a title, one row per site, Settings and Quit' "$flat"
+layout_has $'\tlistening\tFalse\tcheckmark\t1$'
+expect 'a confirmed site without a close sequence is on and disabled' $?
 
-open_id="$(id_of '^silent: closed' '^  Open$')"
-busctl --user call "$name" /MenuBar com.canonical.dbusmenu Event -- isvu "${open_id:-0}" clicked s '' 0 >/dev/null 2>&1
-expect 'a host sends "clicked" on Open' $? "id ${open_id:-none}"
-UNTIL_TRIES=150 until_true layout_has $'\tsilent: failed: probe refused\t'
-expect 'an open the probe does not confirm fails, never shows open' $? "$(layout | grep $'\tsilent' | head -1)"
+open_id="$(id_of silent)"
+[ "$(menu_call GetProperty -- is "$open_id" toggle-type)" = 'v s "checkmark"' ] &&
+  [ "$(menu_call GetProperty -- is "$open_id" toggle-state)" = 'v i 0' ]
+properties=$?
+expect 'GetProperty exposes the switch and its state' "$properties"
+menu_call GetGroupProperties -- aias 1 "$open_id" 1 toggle-state | grep -q ' 1 "toggle-state" i 0$'
+expect 'GetGroupProperties returns only the requested state' $?
+click "$open_id"
+expect 'a host sends "clicked" directly on the site' $? "id $open_id"
+connecting=$'\tsilent · Connecting…\tFalse\tcheckmark\t-1$'
+until_true layout_has "$connecting"
+expect 'the switch shows Connecting and stays indeterminate and disabled' $?
+busy_revision="$(revision)"
+busy_icon="$(property IconPixmap)"
+UNTIL_TRIES=6 until_true frame_changed "$busy_icon" &&
+  [ "$(revision)" = "$busy_revision" ] && layout_has "$connecting"
+expect 'the busy logo animates without republishing the menu' $?
+UNTIL_TRIES=150 until_true layout_has $'\tsilent\tTrue\tcheckmark\t-1$'
+expect 'an unconfirmed open leaves the switch indeterminate and available to retry' $?
+idle_icon="$(property IconPixmap)"
+sleep 0.2
+[ -n "$idle_icon" ] && [ "$(property IconPixmap)" = "$idle_icon" ]
+steady=$?
+expect 'the logo stops animating once the probe finishes' "$steady"
+
+# Let the open probe succeed, then stop the listener during the close sequence.
+nc -k -l 127.0.0.1 "$closed_port" >/dev/null 2>&1 &
+temporary_listener=$!
+until_true nc -z 127.0.0.1 "$closed_port" && click "$open_id" &&
+  until_true layout_has $'\tsilent\tTrue\tcheckmark\t1$'
+expect 'a click turns the switch on after the probe succeeds' $?
+close_id="$(id_of silent)"
+[ "$close_id" != "$open_id" ] && ! menu_call GetProperty -- is "$open_id" label >/dev/null 2>&1
+expect 'the old open id cannot activate close' $?
+click "$close_id" && until_true layout_has $'\tsilent · Disconnecting…\tFalse\tcheckmark\t-1$'
+expect 'a click on the same row shows Disconnecting with the switch disabled' $?
+kill "$temporary_listener"
+wait "$temporary_listener" 2>/dev/null
+temporary_listener=""
+until_true layout_has $'\tsilent\tTrue\tcheckmark\t0$'
+expect 'the switch turns off and clears its progress when the probe stops answering' $?
 
 "$cli" --config-dir "$folder" site add later --host 127.0.0.1 --open 47003/udp --probe-port "$closed_port" >/dev/null
+until_true layout_has $'\tlater\tTrue\tcheckmark\t0$'
+expect 'an edit appears automatically without a reload command' $?
+"$cli" --config-dir "$folder" site remove later >/dev/null
 kill -HUP "$tray_pid"
-until_true layout_has $'\tlater: closed\t'
-expect 'SIGHUP reloads and shows a site added meanwhile' $?
+later_removed() { local rows; rows="$(layout)" && ! grep -q $'\tlater\t' <<<"$rows"; }
+until_true later_removed
+expect 'SIGHUP still rereads the configuration' $?
 
 if [ -n "$private" ]; then
   kill "$watcher_pid"
@@ -165,8 +211,7 @@ if [ -n "$private" ]; then
   expect 'it registers again when the watcher returns' $?
 fi
 
-quit_id="$(id_of '^Reload configuration$' '^Quit$')"
-busctl --user call "$name" /MenuBar com.canonical.dbusmenu Event -- isvu "${quit_id:-0}" clicked s '' 0 >/dev/null 2>&1
+click "$(id_of Quit)"
 gone=1
 for _ in $(seq 1 50); do
   if ! kill -0 "$tray_pid" 2>/dev/null; then gone=0; break; fi

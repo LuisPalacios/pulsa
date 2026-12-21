@@ -276,7 +276,16 @@ PULSA_TEST(settings_checks_a_source_says_how_it_stands_and_removes_it) {
     PULSA_CHECK(team && pulsa::settings::source_label(editor.sources()[*team]) == "team (as example-user)");
     PULSA_CHECK(team && editor.sources()[*team].status.starts_with("Read 1 site on "));
     auto far = editor.index_of("far");
-    PULSA_CHECK(far && !editor.editable(far) && editor.note(far).find("under Sources") != std::string::npos);
+    PULSA_CHECK(far && !editor.editable(far) && editor.note(far).find("original file") != std::string::npos);
+
+    auto updated = pulsa::settings::check_source(
+        folder.path(), "team", "example-user",
+        "https://raw.githubusercontent.com/example-org/conf/refs/heads/next/updated.yaml?token=discard-me", served);
+    PULSA_CHECK(updated.ok && updated.name == "team");
+    PULSA_CHECK(!editor.load());
+    PULSA_CHECK(editor.sources().size() == 1 &&
+                editor.sources()[0].link == "https://github.com/example-org/conf/blob/next/updated.yaml");
+    PULSA_CHECK(!read(folder.path() / "sites.yaml").contains("discard-me"));
 
     PULSA_CHECK(team && editor.remove_source_at(*team).has_value());
     PULSA_CHECK(editor.sources().empty() && editor.entries().empty());

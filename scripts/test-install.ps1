@@ -106,8 +106,17 @@ try {
 
     # Exercise the same entry point as the one-line command.
     $stub | Invoke-Expression | Out-Null
-    if (!(Test-Path -LiteralPath $menuLink) -or (Test-Path -LiteralPath $startupLink)) { throw 'Unexpected shortcuts' }
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($link in $menuLink, $startupLink) {
+        if (!(Test-Path -LiteralPath $link) -or $shell.CreateShortcut($link).TargetPath -ne $program) {
+            throw "First install did not create the expected shortcut at $link"
+        }
+    }
     if ([IO.File]::ReadAllText($program) -ne 'test payload') { throw 'Missing executable' }
+    # Clearing the checkbox in Settings removes just the Startup shortcut.
+    Remove-Item -LiteralPath $startupLink
+    $stub | Invoke-Expression | Out-Null
+    if (Test-Path -LiteralPath $startupLink) { throw 'An identical install re-enabled startup' }
     Assert-Rejection { & $installer --version '../test' } 'Expected a version'
     Assert-Rejection { & $installer --version v1.2.4 } 'Invalid Pulsa release signature'
     [IO.File]::AppendAllText($download, 'corruption')
@@ -120,9 +129,8 @@ try {
     Write-TestManifest 2
     Assert-Rejection { & $installer } 'Expected one checksum'
     Write-TestManifest
-    & $installer --version $tag --autostart | Out-Null
-    $shell = New-Object -ComObject WScript.Shell
-    if ($shell.CreateShortcut($startupLink).TargetPath -ne $program) { throw 'Unexpected startup target' }
+    & $installer --version $tag | Out-Null
+    if (Test-Path -LiteralPath $startupLink) { throw 'A repair re-enabled startup' }
     if ([IO.File]::ReadAllText($program) -ne 'new payload') { throw 'Update failed' }
     if ($mock.Starts -or $mock.Closes) { throw 'An update started a previously stopped tray' }
 
@@ -151,8 +159,15 @@ try {
     $stub | Invoke-Expression | Out-Null
     if (!$mock.Running -or $mock.Closes -ne 3 -or $mock.Starts -ne 2 -or
         [IO.File]::ReadAllText($program) -ne 'next release') { throw 'Running tray update failed' }
-    if ($shell.CreateShortcut($startupLink).TargetPath -ne $program) { throw 'Lost startup preference' }
+    if (Test-Path -LiteralPath $startupLink) { throw 'A new version re-enabled startup' }
     $mock.Running = $false
+
+    & $installer --autostart | Out-Null
+    if ($shell.CreateShortcut($startupLink).TargetPath -ne $program) { throw 'Explicit startup request failed' }
+    $tag = 'v1.2.5'
+    Write-TestManifest
+    $stub | Invoke-Expression | Out-Null
+    if ($shell.CreateShortcut($startupLink).TargetPath -ne $program) { throw 'Lost startup preference' }
 
     $custom = $shell.CreateShortcut($startupLink)
     $custom.Arguments = '--config-dir custom'

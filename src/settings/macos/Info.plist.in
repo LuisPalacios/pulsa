@@ -7,6 +7,8 @@
   <string>io.github.luispalacios.pulsa-settings</string>
   <key>CFBundleName</key>
   <string>Pulsa settings</string>
+  <key>CFBundleIconFile</key>
+  <string>${MACOSX_BUNDLE_ICON_FILE}</string>
   <key>CFBundleExecutable</key>
   <string>pulsa-settings</string>
   <key>CFBundlePackageType</key>

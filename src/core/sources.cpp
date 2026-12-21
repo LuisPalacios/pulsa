@@ -506,43 +506,65 @@ private:
 }  // namespace
 
 std::expected<std::vector<GithubLink>, std::string> parse_github_link(std::string_view url) {
-    const std::string_view shape = "a link such as https://github.com/<owner>/<repo>/blob/<branch>/<path>";
+    const std::string hint = ". Paste the GitHub file page or its raw link";
     std::string_view rest = url;
     while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t')) rest.remove_prefix(1);
     while (!rest.empty() && (rest.back() == ' ' || rest.back() == '\t' || rest.back() == '\r' || rest.back() == '\n')) {
         rest.remove_suffix(1);
     }
     if (!rest.starts_with("https://")) {
-        return std::unexpected("the link must start with https://: " + std::string{shape});
+        return std::unexpected("the link must start with https://" + hint);
     }
     rest.remove_prefix(8);
+    // A private raw link can carry temporary credentials. Only the repository coordinates go to gh.
     rest = rest.substr(0, rest.find_first_of("?#"));
+    const std::string invalid = "the link does not name a file" + hint;
     std::vector<std::string> parts;
     for (std::size_t start = 0; start <= rest.size();) {
         std::size_t slash = rest.find('/', start);
         std::string_view part = rest.substr(start, slash == std::string_view::npos ? std::string_view::npos : slash - start);
-        if (!part.empty()) {
-            parts.push_back(percent_decode(part));
+        auto decoded = percent_decode(part);
+        if (decoded.empty() || decoded == "." || decoded == ".." ||
+            std::ranges::any_of(decoded, [](unsigned char c) { return c < 32 || c == 127; })) {
+            return std::unexpected(invalid);
         }
+        parts.push_back(std::move(decoded));
         if (slash == std::string_view::npos) break;
         start = slash + 1;
     }
-    if (parts.size() < 6 || parts[3] != "blob") {
-        return std::unexpected("the link does not name a file: " + std::string{shape});
+    if (parts.size() < 5 || parts[1].contains('/') || parts[2].contains('/')) {
+        return std::unexpected(invalid);
     }
     GithubLink base;
     base.host = parts[0];
-    if (base.host.starts_with("www.")) {
-        base.host = base.host.substr(4);
+    std::ranges::transform(base.host, base.host.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const bool raw_host = base.host == "raw.githubusercontent.com";
+    if (raw_host) {
+        base.host = "github.com";
+    } else if (base.host.starts_with("www.")) {
+        base.host.erase(0, 4);
     }
     if (!is_valid_host(base.host)) {
-        return std::unexpected("the link's host is not a host name: " + std::string{shape});
+        return std::unexpected("the link's host is not a host name" + hint);
+    }
+    const bool raw = raw_host || (base.host == "github.com" && parts[3] == "raw");
+    if (!raw && parts[3] != "blob") {
+        return std::unexpected(invalid);
+    }
+    std::size_t ref = raw_host ? 3 : 4;
+    if (raw && parts.size() >= ref + 2 && parts[ref] == "refs" &&
+        (parts[ref + 1] == "heads" || parts[ref + 1] == "tags")) {
+        ref += 2;
+    }
+    if (parts.size() < ref + 2) {
+        return std::unexpected(invalid);
     }
     base.repo = parts[1] + "/" + parts[2];
     std::vector<GithubLink> readings;
-    for (std::size_t split = 5; split < parts.size(); ++split) {
+    for (std::size_t split = ref + 1; split < parts.size(); ++split) {
         GithubLink link = base;
-        link.ref = join(parts, 4, split);
+        link.ref = join(parts, ref, split);
         link.path = join(parts, split, parts.size());
         readings.push_back(std::move(link));
     }
@@ -555,15 +577,17 @@ std::string default_source_name(const GithubLink& link) {
 }
 
 std::string github_link(const Source& source) {
-    std::string path;
-    for (char c : source.path) {
-        if (c == ' ') path += "%20";
-        else if (c == '%') path += "%25";
-        else path += c;
-    }
     const std::string host = source.host.empty() ? std::string{"github.com"} : source.host;
     const std::string ref = source.ref.empty() ? std::string{"main"} : source.ref;
-    return "https://" + host + "/" + source.repo + "/blob/" + ref + "/" + path;
+    std::string link = "https://" + host + "/";
+    for (char c : source.repo + "/blob/" + ref + "/" + source.path) {
+        if (c == ' ') link += "%20";
+        else if (c == '%') link += "%25";
+        else if (c == '#') link += "%23";
+        else if (c == '?') link += "%3F";
+        else link += c;
+    }
+    return link;
 }
 
 std::expected<SavedSource, std::string> save_github_source(const std::filesystem::path& folder,
@@ -574,7 +598,7 @@ std::expected<SavedSource, std::string> save_github_source(const std::filesystem
         return std::unexpected(std::string{"Write the gh account that can open the file."});
     }
     if (url.empty()) {
-        return std::unexpected(std::string{"Paste the link to the file, as GitHub shows it."});
+        return std::unexpected(std::string{"Paste the GitHub file page or its raw link."});
     }
     auto readings = parse_github_link(url);
     if (!readings) {

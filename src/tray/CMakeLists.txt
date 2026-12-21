@@ -1,6 +1,7 @@
 # pulsa-tray-model: the part of the tray every system shares, with no UI code (design, section 4.2).
 add_library(pulsa-tray-model STATIC
   controller.cpp
+  icon.cpp
   model.cpp
 )
 target_include_directories(pulsa-tray-model PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -8,7 +9,7 @@ target_link_libraries(pulsa-tray-model PUBLIC pulsa-core PRIVATE pulsa_warnings)
 
 # pulsa-tray: the native backend of each system, a thin layer over the model.
 if(WIN32)
-  add_executable(pulsa-tray WIN32 windows/main.cpp windows/pulsa-tray.manifest)
+  add_executable(pulsa-tray WIN32 windows/main.cpp windows/panel.cpp windows/pulsa-tray.manifest)
   target_compile_definitions(pulsa-tray PRIVATE UNICODE _UNICODE)
   # The shell, the window manager, GDI and the scaling API, libraries of the system.
   target_link_libraries(pulsa-tray PRIVATE pulsa-tray-model pulsa_warnings user32 gdi32 shell32 shcore)

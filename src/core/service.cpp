@@ -15,23 +15,18 @@ namespace {
 
 using Clock = std::chrono::system_clock;
 
-enum class Kind : std::uint8_t { check, open, open_again, close };
-
 struct Job {
     std::string name;
     std::uint64_t generation;
-    Kind kind;
+    Operation kind;
 };
 
 struct Entry {
     Site site;
     std::uint64_t generation = 0;
     std::vector<Status> statuses;
-    int queued = 0;        // commands waiting
-    bool running = false;  // a command is running
+    std::optional<Operation> operation;  // one per site, from enqueue through completion
     std::optional<SystemTime> recheck_at;
-
-    bool busy() const { return queued > 0 || running; }
 };
 
 std::vector<Status> initial(const Site& site) { return {Status::unknown(site.family)}; }
@@ -89,10 +84,9 @@ struct Service::Impl {
         snapshot->revision = ++revision;
         snapshot->sites.reserve(entries.size());
         for (const Entry& entry : entries) {
-            snapshot->sites.push_back(SiteView{entry.site.name, entry.statuses, entry.busy()});
+            snapshot->sites.push_back(
+                SiteView{entry.site.name, entry.statuses, entry.operation.has_value(), entry.operation});
         }
-        latest = snapshot;
-        dirty = false;
         return snapshot;
     }
 
@@ -100,23 +94,25 @@ struct Service::Impl {
     // core's thread publishes, so the calls come one at a time and in revision order.
     void publish(std::unique_lock<std::mutex>& lock) {
         auto snapshot = make_snapshot();
+        latest = snapshot;
+        dirty = false;
         lock.unlock();
         if (observer) {
             observer(std::move(snapshot));
         }
     }
 
-    Accepted enqueue(std::string_view name, Kind kind) {
+    Accepted enqueue(std::string_view name, Operation kind) {
         {
             std::scoped_lock lock{mutex};
             Entry* entry = find(name);
             if (!entry) {
                 return Accepted::unknown_site;
             }
-            if (entry->busy()) {
+            if (entry->operation) {
                 return Accepted::busy;
             }
-            if (kind == Kind::close && entry->site.close.empty()) {
+            if (kind == Operation::close && entry->site.close.empty()) {
                 return Accepted::no_close;
             }
             push(*entry, kind);
@@ -126,9 +122,9 @@ struct Service::Impl {
     }
 
     // Under the lock.
-    void push(Entry& entry, Kind kind) {
+    void push(Entry& entry, Operation kind) {
         jobs.push_back(Job{entry.site.name, entry.generation, kind});
-        ++entry.queued;
+        entry.operation = kind;
         dirty = true;
     }
 
@@ -148,17 +144,17 @@ struct Service::Impl {
         if (settle_at && *settle_at <= now) {
             settle_at.reset();
             for (Entry& entry : entries) {
-                if (entry.queued == 0) {
+                if (!entry.operation) {
                     bool knock = entry.site.on_network_change == NetworkChange::knock;
-                    push(entry, knock ? Kind::open : Kind::check);
+                    push(entry, knock ? Operation::open : Operation::check);
                 }
             }
         }
         for (Entry& entry : entries) {
             if (entry.recheck_at && *entry.recheck_at <= now) {
                 entry.recheck_at.reset();
-                if (!entry.busy()) {
-                    push(entry, Kind::check);
+                if (!entry.operation) {
+                    push(entry, Operation::check);
                 }
             }
         }
@@ -198,16 +194,16 @@ struct Service::Impl {
         };
         Engine engine{network, on_status, options.probe, stop};
         switch (job.kind) {
-            case Kind::check:
+            case Operation::check:
                 engine.check(site);
                 break;
-            case Kind::open:
+            case Operation::open:
                 engine.open(site);
                 break;
-            case Kind::open_again:
+            case Operation::open_again:
                 engine.open(site, true);
                 break;
-            case Kind::close:
+            case Operation::close:
                 engine.close(site);
                 break;
         }
@@ -242,8 +238,6 @@ struct Service::Impl {
                 if (!entry || entry->generation != next.generation) {
                     continue;  // the site went away or changed while the command waited
                 }
-                --entry->queued;
-                entry->running = true;
                 site = entry->site;
                 job = std::move(next);
                 dirty = true;
@@ -261,15 +255,14 @@ struct Service::Impl {
             run(*job, job_epoch, site, stop);
             lock.lock();
             if (Entry* entry = find(job->name); entry && entry->generation == job->generation) {
-                entry->running = false;
+                entry->operation.reset();
                 dirty = true;
             }
         }
         // Stopping: what an interrupted command reported is published once more, without busy flags
         // that nothing will clear.
         for (Entry& entry : entries) {
-            entry.queued = 0;
-            entry.running = false;
+            entry.operation.reset();
         }
         jobs.clear();
         publish(lock);
@@ -309,13 +302,13 @@ void Service::set_sites(std::vector<Site> sites) {
     impl_->wake.notify_all();
 }
 
-Accepted Service::check(std::string_view site) { return impl_->enqueue(site, Kind::check); }
+Accepted Service::check(std::string_view site) { return impl_->enqueue(site, Operation::check); }
 
 Accepted Service::open(std::string_view site, bool again) {
-    return impl_->enqueue(site, again ? Kind::open_again : Kind::open);
+    return impl_->enqueue(site, again ? Operation::open_again : Operation::open);
 }
 
-Accepted Service::close(std::string_view site) { return impl_->enqueue(site, Kind::close); }
+Accepted Service::close(std::string_view site) { return impl_->enqueue(site, Operation::close); }
 
 void Service::network_changed() {
     {
@@ -333,7 +326,8 @@ void Service::network_changed() {
 
 std::shared_ptr<const Snapshot> Service::snapshot() const {
     std::scoped_lock lock{impl_->mutex};
-    return impl_->latest;
+    // A caller can see queued work while the worker is in a probe. Leave publication to the worker.
+    return impl_->dirty ? impl_->make_snapshot() : impl_->latest;
 }
 
 }  // namespace pulsa

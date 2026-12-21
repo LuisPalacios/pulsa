@@ -13,9 +13,12 @@
 #include <vector>
 
 #include "pulsa/gh.hpp"
+#include "pulsa/site_state.hpp"
 #include "pulsa/store.hpp"
 
 namespace pulsa::settings {
+
+using pulsa::SiteState;
 
 // The form as text, as the window shows it. A sequence is steps such as "7000/udp", with spaces or
 // commas between them; close and probe may be empty.
@@ -86,6 +89,10 @@ public:
     const std::vector<Entry>& entries() const { return entries_; }
     std::optional<std::size_t> index_of(std::string_view name) const;
 
+    // Poll only the tray's indicators, without replacing an unfinished edit.
+    bool refresh_states();
+    SiteState state(std::size_t index) const;
+
     // The form of a site of the list, or an empty one for a new site.
     Form form(std::optional<std::size_t> index) const;
 
@@ -113,6 +120,8 @@ private:
     std::filesystem::path folder_;
     std::vector<Entry> entries_;
     std::vector<Site> sites_;
+    std::vector<std::uint64_t> state_keys_;
+    std::vector<SiteState> states_;
     std::vector<SourceEntry> sources_;
 };
 

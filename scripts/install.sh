@@ -72,6 +72,9 @@ if [[ -f "$receipt" ]]; then
     initial_receipt=$(digest "$receipt")
     # A missing entry means startup was disabled outside Pulsa.
     if [[ -e "$startup" || -L "$startup" ]] && grep -q '  autostart$' "$receipt"; then autostart=true; fi
+elif ! $uninstall; then
+    # I enable startup only on a fresh install. Updates honor the user's choice.
+    autostart=true
 fi
 if $autostart; then check_file "$startup" autostart; fi
 if [[ "$asset" == *.zip ]]; then

@@ -76,9 +76,21 @@ chmod +x bin/*
 export PATH="$tmp/bin:$PATH"
 
 sign() {
-    { printf 'pulsa v1.2.3\n'; cat checksums.sha256; } |
+    { printf 'pulsa %s\n' "${1:-v1.2.3}"; cat checksums.sha256; } |
         ssh-keygen -Y sign -q -n pulsa-release -f key >checksums.sha256.sig
 }
+
+# I mirror unchecking the box in Settings, then rerun the same installer.
+receipt="$HOME/.local/share/pulsa/install.sha256"
+disable_startup() {
+    grep -q '  autostart$' "$receipt"
+    rm "$1"
+    sed '/  autostart$/d' "$receipt" >without-startup
+    mv without-startup "$receipt"
+    bash install.sh >log 2>&1 || { cat log; exit 1; }
+    [[ ! -e "$1" ]]
+}
+
 refuse() {
     rm -f extracted
     if bash install.sh "$@" >log 2>&1; then echo "Unexpected success: $*"; exit 1; fi
@@ -142,10 +154,12 @@ grep -q 'GTK 4' log
 bin="$HOME/.local/bin"
 desktop="$HOME/.local/share/applications/pulsa.desktop"
 startup="$XDG_CONFIG_HOME/autostart/pulsa.desktop"
-[[ ! -e "$startup" && -f "$HOME/.local/share/icons/hicolor/scalable/apps/pulsa.svg" ]]
+[[ -f "$HOME/.local/share/icons/hicolor/scalable/apps/pulsa.svg" ]]
+cmp "$desktop" "$startup"
 grep -Fxq "Exec=\"$bin/pulsa-tray\"" "$desktop"
 for name in pulsa pulsa-tray pulsa-settings; do cmp "$bin/$name" "files/$name"; done
 if $live && [[ "$host" == Linux ]]; then check_running "$bin/pulsa-tray" "$bin/pulsa-settings"; fi
+disable_startup "$startup"
 
 # Fail late in an update and make sure all old programs remain usable.
 cp files/pulsa old
@@ -153,17 +167,20 @@ echo 'echo updated' >>files/pulsa
 "$REAL_TAR" -czf "$asset" -C files .
 checksum
 sign
-touch "$XDG_CONFIG_HOME"
-if bash install.sh --autostart >log 2>&1; then echo 'Expected startup write failure'; exit 1; fi
+touch "$tmp/blocked"
+if XDG_CONFIG_HOME="$tmp/blocked" bash install.sh --autostart >log 2>&1; then echo 'Expected startup write failure'; exit 1; fi
 cmp "$bin/pulsa" old
 if $live && [[ "$host" == Linux ]]; then
     wait_starts 4
     grep -q 'Restarted Pulsa' log
 fi
-rm "$XDG_CONFIG_HOME"
-bash install.sh --version v1.2.3 --autostart >log 2>&1 || { cat log; exit 1; }
+sign v1.2.4
+bash install.sh --version v1.2.4 >log 2>&1 || { cat log; exit 1; }
 if $live && [[ "$host" == Linux ]]; then wait_starts 5; fi
 cmp "$bin/pulsa" files/pulsa
+[[ ! -e "$startup" ]]
+sign
+bash install.sh --autostart >log 2>&1 || { cat log; exit 1; }
 cmp "$desktop" "$startup"
 rm "$startup"
 ln -s "$desktop" "$startup"
@@ -203,21 +220,23 @@ EOF
     sign
     for folder in "$HOME/Applications" "$HOME/Shared Apps"; do
         mkdir -p "$folder"
-        bash install.sh --autostart
+        bash install.sh
         plist="$HOME/Library/LaunchAgents/io.github.luispalacios.pulsa.plist"
         [[ $(plutil -extract ProgramArguments.1 raw -o - "$plist") == "$folder/Pulsa.app" ]]
         [[ $(readlink "$bin/pulsa") == "$folder/Pulsa.app/Contents/MacOS/pulsa" ]]
+        if [[ "$folder" == "$HOME/Shared Apps" ]]; then disable_startup "$plist"; fi
         if $live; then
             check_running "$folder/Pulsa.app/Contents/MacOS/pulsa-tray" "$folder/$helper/pulsa-settings"
-            echo 'echo changed' >>Pulsa.app/Contents/MacOS/pulsa
-            ditto -c -k --norsrc --keepParent Pulsa.app "$asset"
-            shasum -a 256 "$asset" >checksums.sha256
-            sign
         fi
-        bash install.sh --version v1.2.3
+        echo 'echo changed' >>Pulsa.app/Contents/MacOS/pulsa
+        ditto -c -k --norsrc --keepParent Pulsa.app "$asset"
+        shasum -a 256 "$asset" >checksums.sha256
+        sign v1.2.4
+        bash install.sh --version v1.2.4
         if $live; then wait_starts 4; fi
-        [[ -f "$plist" ]]
-        rm "$plist"
+        sign
+        if [[ "$folder" == "$HOME/Applications" ]]; then rm "$plist"; fi
+        [[ ! -e "$plist" ]]
         bash install.sh >log 2>&1 || { cat log; exit 1; }
         [[ ! -e "$plist" ]]
         bash install.sh --uninstall

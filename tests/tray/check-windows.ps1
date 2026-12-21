@@ -1,7 +1,5 @@
-# Scripted checks of pulsa-tray on Windows. It starts the real program on a throwaway configuration
-# folder whose sites point at loopback, then reads the result from outside the process: the icon as
-# Explorer reports it, and the popup menu as the window manager holds it. Keys are posted to the
-# menu's own queue, so no input reaches the desktop.
+# I start the real tray on a temporary loopback configuration. I read its icon through Explorer
+# and its panel through the native controls. I send keys and clicks only to this test instance.
 #
 # It needs an interactive desktop session, so the gate does not run it. It cannot stand in for a
 # person: a real click, a click elsewhere, an Explorer restart and a real network change stay manual.
@@ -12,6 +10,7 @@ $ErrorActionPreference = 'Stop'
 
 Add-Type @'
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -29,9 +28,10 @@ public static class TrayCheck {
     [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint RegisterWindowMessageW(string name);
-    [DllImport("user32.dll")] public static extern int GetMenuItemCount(IntPtr menu);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetMenuStringW(IntPtr menu, uint item, StringBuilder text, int max, uint flags);
-    [DllImport("user32.dll")] public static extern IntPtr GetSubMenu(IntPtr menu, int pos);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr prev, string cls, string name);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr wparam, StringBuilder lparam);
     [DllImport("shell32.dll")] public static extern int Shell_NotifyIconGetRect(ref NOTIFYICONIDENTIFIER id, out RECT rect);
 
     // The first window of the process with this class; visible only when asked.
@@ -54,18 +54,34 @@ public static class TrayCheck {
         return Shell_NotifyIconGetRect(ref id, out rect) == 0 && rect.Right > rect.Left;
     }
 
-    public static string[] Items(IntPtr menu) {
-        int count = GetMenuItemCount(menu);
-        var items = new string[Math.Max(count, 0)];
-        for (int i = 0; i < count; i++) {
-            var text = new StringBuilder(256);
-            GetMenuStringW(menu, (uint)i, text, 256, 0x400);
-            string label = text.Length == 0 ? "---" : text.ToString().Replace("\t", " | ");
-            IntPtr sub = GetSubMenu(menu, i);
-            if (sub != IntPtr.Zero) label += " > " + string.Join(", ", Items(sub));
-            items[i] = label;
+    public static string Text(IntPtr hwnd) {
+        var text = new StringBuilder(256);
+        SendMessageW(hwnd, 0x000D, (IntPtr)text.Capacity, text);  // WM_GETTEXT
+        return text.ToString();
+    }
+
+    public static string[] Labels(IntPtr panel) {
+        var rows = new SortedDictionary<int, string>();
+        if (panel != IntPtr.Zero) {
+            IntPtr row = IntPtr.Zero;
+            while ((row = FindWindowExW(panel, row, null, null)) != IntPtr.Zero) {
+                RECT rect;
+                string label = Text(row);
+                if (IsWindowVisible(row) && label.Length > 0 && GetWindowRect(row, out rect)) {
+                    rows.Add(rect.Top, label);
+                }
+            }
         }
-        return items;
+        return new List<string>(rows.Values).ToArray();
+    }
+
+    public static IntPtr Button(IntPtr panel, string label) {
+        if (panel == IntPtr.Zero || !IsWindowVisible(panel)) return IntPtr.Zero;
+        IntPtr row = IntPtr.Zero;
+        while ((row = FindWindowExW(panel, row, "Button", null)) != IntPtr.Zero) {
+            if (IsWindowVisible(row) && Text(row) == label) return row;
+        }
+        return IntPtr.Zero;
     }
 }
 '@
@@ -92,36 +108,30 @@ function Until([scriptblock]$condition, [int]$timeoutMs = 5000) {
 # The window's own messages: the icon's callback with NIN_KEYSELECT, as the keyboard sends it.
 $WM_APP_TRAY = 0x8001
 $NIN_KEYSELECT = 0x401
-$VK = @{ Down = 0x28; Up = 0x26; Right = 0x27; Enter = 0x0D; Escape = 0x1B }
+$VK = @{ Down = 0x28; Up = 0x26; Enter = 0x0D; Escape = 0x1B }
 
-function Popup() { [TrayCheck]::WindowOf([uint32]$proc.Id, '#32768', $true) }
-function OpenMenu() {
+function VisiblePanel() { [TrayCheck]::WindowOf([uint32]$proc.Id, 'PulsaPanel', $true) }
+function OpenPanel() {
     [void][TrayCheck]::PostMessageW($script:hwnd, $WM_APP_TRAY, [IntPtr]::Zero, [IntPtr]$NIN_KEYSELECT)
-    if (-not (Until { (Popup) -ne [IntPtr]::Zero } 4000)) { return $null }
-    Start-Sleep -Milliseconds 300
-    $menu = [TrayCheck]::SendMessageW((Popup), 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero)  # MN_GETHMENU
-    return [TrayCheck]::Items($menu)
+    if (!(Until { (VisiblePanel) -ne [IntPtr]::Zero })) { throw 'the tray panel did not open' }
+    VisiblePanel
 }
 function Keys([string[]]$names) {
     foreach ($name in $names) {
-        $popup = Popup
-        if ($popup -eq [IntPtr]::Zero) { return }
-        [void][TrayCheck]::PostMessageW($popup, 0x0100, [IntPtr]$VK[$name], [IntPtr]::Zero)  # WM_KEYDOWN
-        [void][TrayCheck]::PostMessageW($popup, 0x0101, [IntPtr]$VK[$name], [IntPtr]::Zero)  # WM_KEYUP
-        Start-Sleep -Milliseconds 200
+        [void][TrayCheck]::PostMessageW($panel, 0x0100, [IntPtr]$VK[$name], [IntPtr]::Zero)  # WM_KEYDOWN
+        [void][TrayCheck]::PostMessageW($panel, 0x0101, [IntPtr]$VK[$name], [IntPtr]::Zero)  # WM_KEYUP
     }
 }
-function MenuClosed() { Until { (Popup) -eq [IntPtr]::Zero } 3000 }
-# Opens the menu until it shows what is wanted, since a probe takes its time.
-function MenuShows([string]$pattern, [int]$timeoutMs = 8000) {
-    $deadline = (Get-Date).AddMilliseconds($timeoutMs)
-    do {
-        $items = OpenMenu
-        Keys @('Escape'); [void](MenuClosed)
-        if ($null -ne $items -and (($items -join "`n") -match $pattern)) { return $items }
-        Start-Sleep -Milliseconds 300
-    } while ((Get-Date) -lt $deadline)
-    return $items
+function ClickSite([string]$label) {
+    $button = [TrayCheck]::Button($panel, $label)
+    if ($button -eq [IntPtr]::Zero) { throw "missing site button: $label" }
+    [void][TrayCheck]::SendMessageW($button, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)  # BM_CLICK
+}
+function WaitSite([string]$label, [bool]$enabled, [int]$timeoutMs = 8000) {
+    Until {
+        $button = [TrayCheck]::Button($panel, $label)
+        $button -ne [IntPtr]::Zero -and [TrayCheck]::IsWindowEnabled($button) -eq $enabled -and (VisiblePanel) -eq $panel
+    } $timeoutMs
 }
 
 # Two sites on loopback: one whose probe port listens, one whose probe port nothing listens on.
@@ -129,9 +139,11 @@ $folder = Join-Path ([System.IO.Path]::GetTempPath()) ("pulsa-tray-check-" + [gu
 $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
 $listener.Start()
 $open = $listener.LocalEndpoint.Port
+$knocks = [System.Net.Sockets.UdpClient]::new([System.Net.IPEndPoint]::new([System.Net.IPAddress]::Loopback, 0))
+$port = $knocks.Client.LocalEndPoint.Port
 $probe = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
 $probe.Start(); $closed = $probe.LocalEndpoint.Port; $probe.Stop()
-& $cli --config-dir $folder site add listening --host 127.0.0.1 --open 47001/udp --probe-port $open | Out-Null
+& $cli --config-dir $folder site add listening --host 127.0.0.1 --open "$port/udp" --close "$port/udp" --probe-port $open | Out-Null
 & $cli --config-dir $folder site add silent --host 127.0.0.1 --open 47001/udp,47002/udp --probe-port $closed | Out-Null
 
 $proc = Start-Process -FilePath $tray -ArgumentList '--config-dir', "`"$folder`"" -PassThru
@@ -143,33 +155,44 @@ try {
     $second = Start-Process -FilePath $tray -ArgumentList '--config-dir', "`"$folder`"" -PassThru -Wait
     Expect 'a second copy leaves at once' ($second.ExitCode -eq 0 -and -not $proc.HasExited)
 
-    $items = MenuShows 'Pulsa: 1 open, 1 closed'
-    $items | ForEach-Object { Write-Output "        $_" }
-    $joined = $items -join "`n"
-    Expect 'the check at start confirms the listening site' ($joined -match 'listening \| open > Knock again, Check now')
-    Expect 'and finds the other closed' ($joined -match 'silent \| closed > Open, Check now')
-    Expect 'Reload and Quit close the menu' ($items[-2] -eq 'Reload configuration' -and $items[-1] -eq 'Quit')
+    $panel = OpenPanel
+    Expect 'the first probe confirms the listening site' (WaitSite 'listening, open' $true)
+    Expect 'the second probe finds its site closed' (WaitSite 'silent, closed' $true)
+    $items = [TrayCheck]::Labels($panel)
+    Expect 'the panel has two site buttons, Settings and Quit' (($items -join '|') -ceq 'Pulsa|listening, open|silent, closed|Settings…|Quit') ($items -join ' / ')
 
-    # Down three times: past the summary and the first site to "silent", into its actions, and "Open".
-    [void](OpenMenu)
-    Keys @('Down', 'Down', 'Down', 'Right', 'Enter')
-    Expect 'the keyboard chooses Open' (MenuClosed)
-    $after = MenuShows 'silent \| failed' 20000
-    Expect 'an open that the probe does not confirm fails, never shows open' (($after -join "`n") -match 'silent \| failed: probe (refused|timed out) > Open, Check now') ($after | Where-Object { $_ -match '^silent' })
+    # Keep the original panel handle through all three actions. The listener follows the knock.
+    $received = $knocks.ReceiveAsync()
+    Keys @('Down', 'Enter')
+    Expect 'Close disables the selected switch while disconnecting' (WaitSite 'listening, Disconnecting…' $false 1500)
+    Expect 'one keyboard selection sends Close' ($received.Wait(3000))
+    $listener.Stop()
+    Expect 'the same panel shows the switch turn off' (WaitSite 'listening, closed' $true)
+
+    $received = $knocks.ReceiveAsync()
+    ClickSite 'listening, closed'
+    Expect 'Open disables the selected switch while connecting' (WaitSite 'listening, Connecting…' $false 3000)
+    Expect 'one click sends Open' ($received.Wait(5000))
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $open)
+    $listener.Start()
+    Expect 'the same panel shows the switch turn on' (WaitSite 'listening, open' $true)
+
+    ClickSite 'silent, closed'
+    Expect 'the second switch reports progress' (WaitSite 'silent, Connecting…' $false)
+    Expect 'the first switch stays available' (WaitSite 'listening, open' $true)
+    Expect 'an unconfirmed open leaves the switch neutral' (WaitSite 'silent, unknown' $true 20000)
 
     & $cli --config-dir $folder site add later --host 127.0.0.1 --open 47003/udp --probe-port $closed | Out-Null
-    [void](OpenMenu)
-    Keys @('Up', 'Up', 'Enter')  # Up from nothing selects the last entry: Quit, then Reload
-    [void](MenuClosed)
-    $reloaded = MenuShows 'later \| closed'
-    Expect 'Reload configuration shows a site added meanwhile' (($reloaded -join "`n") -match 'later \| closed')
+    Expect 'a new site appears automatically in the same panel' (WaitSite 'later, closed' $true)
+    Keys @('Escape')
+    Expect 'Escape dismisses the panel' (Until { (VisiblePanel) -eq [IntPtr]::Zero })
 
     $taskbar = [TrayCheck]::RegisterWindowMessageW('TaskbarCreated')
     [void][TrayCheck]::PostMessageW($script:hwnd, $taskbar, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 500
     Expect 'TaskbarCreated keeps the icon (simulated)' (-not $proc.HasExited -and [TrayCheck]::IconThere($script:hwnd))
 
-    [void](OpenMenu)
+    $panel = OpenPanel
     Keys @('Up', 'Enter')
     Expect 'Quit ends the program' ($proc.WaitForExit(5000) -and $proc.ExitCode -eq 0)
     Expect 'and takes its icon away' (-not [TrayCheck]::IconThere($script:hwnd))
@@ -177,6 +200,7 @@ try {
 finally {
     if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
     $listener.Stop()
+    $knocks.Dispose()
     Remove-Item -Recurse -Force $folder -ErrorAction SilentlyContinue
 }
 
